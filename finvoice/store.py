@@ -43,6 +43,18 @@ class LocalStore:
                               (uid,)).fetchall()
         return [{"id": key, **json.loads(payload)} for key, payload in rows]
 
+    def update_holding(self, uid, key, update):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT payload FROM purchases WHERE id=? AND owner=? AND confirmed IS NOT NULL",
+                             (key, uid)).fetchone()
+            if row is None:
+                raise DraftUnavailable
+            holding = update(json.loads(row[0]))
+            db.execute("UPDATE purchases SET payload=? WHERE id=? AND owner=?",
+                       (json.dumps(holding), key, uid))
+        return {"id": key, **holding}
+
 
 class FirestoreStore:
     def __init__(self, project):
@@ -85,3 +97,17 @@ class FirestoreStore:
         records = self.account(uid).collection("holdings").order_by(
             "confirmed_at", direction=self.firestore.Query.DESCENDING).stream()
         return [{"id": record.id, **record.to_dict()["holding"]} for record in records]
+
+    def update_holding(self, uid, key, update):
+        ref = self.account(uid).collection("holdings").document(key)
+
+        @self.firestore.transactional
+        def edit(transaction):
+            record = ref.get(transaction=transaction).to_dict()
+            if record is None:
+                raise DraftUnavailable
+            holding = update(record["holding"])
+            transaction.update(ref, {"holding": holding})
+            return holding
+
+        return {"id": key, **edit(self.db.transaction())}

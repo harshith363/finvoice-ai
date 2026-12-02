@@ -1,12 +1,20 @@
 class FinVoiceRecorder extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.chunk = new Int16Array(512);
+    this.offset = 0;
+  }
+
   process(inputs) {
     const samples = inputs[0]?.[0];
-    if (samples?.length) {
-      const pcm = new Int16Array(samples.length);
-      for (let i = 0; i < samples.length; i++) {
-        pcm[i] = Math.max(-1, Math.min(1, samples[i])) * 32767;
+    if (!samples) return true;
+    for (const sample of samples) {
+      this.chunk[this.offset++] = Math.max(-1, Math.min(1, sample)) * 32767;
+      if (this.offset === this.chunk.length) {
+        this.port.postMessage(this.chunk.buffer, [this.chunk.buffer]);
+        this.chunk = new Int16Array(512);
+        this.offset = 0;
       }
-      this.port.postMessage(pcm.buffer, [pcm.buffer]);
     }
     return true;
   }

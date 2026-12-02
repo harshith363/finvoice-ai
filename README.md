@@ -1,6 +1,8 @@
-# FinVoice · Add a bond holding
+# FinVoice · Portfolio
 
-The first prototype feature records an existing bond purchase. An investor chooses Indian English, Hindi, Tamil, Kannada, or Marathi and speaks one turn at a time. Gemini Live asks for missing information and updates an editable draft. The ADK review agent checks the instrument, purchase date, quantity, and total amount paid. A separate confirmation saves the holding and records the policy version used for the review.
+FinVoice records purchases of government bonds, corporate bonds, equities, commodities, and mutual funds. Enter a recognizable name for the instrument. Optional details, such as a bond's maturity date or a fund's plan, can be recorded during entry or added later from **Details** in the holdings list. Enter the total paid or supply a price per unit and let the server calculate the total. The server validates every purchase and saves it only after confirmation. The dashboard shows holdings and asset allocation based on recorded purchase costs.
+
+In Google Cloud mode, tap the mic once and speak in Indian English, Hindi, Tamil, Kannada, or Marathi. Gemini Live detects the language, asks for missing details, and asks whether to show the transcript. You can interrupt the reply or continue with another turn while the mic is on. Choose a specific language to set the reply language manually. Edit the purchase details or select **Review purchase** to turn off the mic. The ADK review agent checks catalogue bond purchases in cloud mode.
 
 ## Hosted hackathon demo
 
@@ -10,7 +12,7 @@ Sign in with an email/password account created by a project administrator. Accou
 
 ## Local mode
 
-Local mode uses a demo identity, a two-bond catalogue, the deterministic review policy, and SQLite. Complete the form manually to exercise preview, confirmation, and persistence without Google Cloud credentials.
+Local mode uses a demo identity, the same instrument catalogue, deterministic validation, and SQLite. Complete the form manually to exercise preview, confirmation, and persistence without Google Cloud credentials.
 
 ```sh
 python3 -m venv .venv
