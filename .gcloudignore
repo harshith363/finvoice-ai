@@ -1,0 +1,17 @@
+# Upload only the Cloud Run build inputs.
+*
+!.dockerignore
+!Dockerfile
+!index.html
+!package.json
+!package-lock.json
+!requirements.txt
+!requirements-gcp.txt
+!vite.config.js
+!finvoice/
+!finvoice/*.py
+!web/
+!web/*.js
+!web/*.jsx
+!web/*.css
+**/__pycache__/

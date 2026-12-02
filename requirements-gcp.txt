@@ -1,0 +1,4 @@
+-r requirements.txt
+firebase-admin>=6.8,<8
+google-genai>=1.45,<3
+google-cloud-aiplatform[agent_engines,adk]>=1.165.1,<2
