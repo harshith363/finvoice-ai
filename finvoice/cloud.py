@@ -4,9 +4,12 @@ import json
 import logging
 from datetime import timedelta
 from functools import cached_property
+from typing import Literal
 from urllib.parse import urlsplit
 
-from .analysis import ANALYSIS_INTENTS, PERIODS, public_news_subjects
+from pydantic import BaseModel, Field, ValidationError
+
+from .analysis import ANALYSIS_INTENTS, PERIODS, instrument_news_subject, instrument_snapshot, public_news_subjects
 from .bonds import ASSET_CATEGORIES, LANGUAGES, BondPurchase, PortfolioPurchase, today
 from .market import INSTRUMENTS, name_key
 from .portfolio_details import (ALL_DETAIL_FIELDS, CHOICES, COMMODITY_DETAILS,
@@ -35,6 +38,23 @@ def voice_field_limit(field):
     if field == "name":
         return 120
     return DETAIL_TEXT_LIMIT if field in ALL_DETAIL_FIELDS else 32
+
+
+class VoiceDraftUpdate(BaseModel):
+    type: Literal["draft"]
+    revision: int = Field(gt=0)
+    draft: dict[str, str] = Field(max_length=len(VOICE_FIELDS))
+
+
+def safe_voice_draft(draft):
+    fields = {field: draft[field][:voice_field_limit(field)] for field in VOICE_FIELDS if field in draft}
+    item = INSTRUMENTS.get(fields.get("instrument"))
+    fields.pop("name", None)
+    if item and fields.get("commodity_type") not in {"etf", "futures"}:
+        fields["category"] = item["category"]
+    else:
+        fields.pop("instrument", None)
+    return fields
 
 
 def voice_matches(query, category):
@@ -292,11 +312,15 @@ class GoogleCloud:
                 transcript_instruction += f"The transcript starts {'visible' if show_transcript else 'hidden'}. "
             analysis_instruction = (
                 "On every turn determine whether they are recording a past purchase, requesting a portfolio update, "
-                "asking for portfolio movers or why it changed, or asking about general markets and news. "
+                "asking for portfolio movers or why it changed, asking about general markets and news, or asking about a specific instrument. "
                 "For any new analysis request call analyze_portfolio with the appropriate intent before answering. "
                 "Use week by default, session for today or the last trading session, month or quarter when asked. "
                 "After a portfolio update, you may briefly ask whether the investor would like today's market headlines. "
+                "For a specific stock, bond or commodity use instrument_info and supply its catalogue ID or spoken name in instrument. "
+                "If multiple catalogue matches return, ask the investor to clarify. "
                 "Call propose_purchase_fields only for purchase entry, or to change language or transcript visibility. "
+                "Use the editable fields returned by the tool as the current purchase draft. "
+                "Treat an empty draft as a new purchase and leave earlier purchase values out of it. "
                 "For a purchase request with no known fields yet, call it with purchase_intent set to yes. "
                 "Ask one clarifying question when the task is ambiguous. Do not guess any portfolio numbers, news, "
                 "or pricing date. Say that demo price changes are simulated and describe cited current news as context. "
@@ -315,11 +339,12 @@ class GoogleCloud:
         declarations = [tool]
         if live:
             declarations.append(types.FunctionDeclaration(
-                name="analyze_portfolio", description="Get the signed-in portfolio update, movers with sourced context, or Indian market news.",
+                name="analyze_portfolio", description="Get portfolio analysis, Indian market news or an instrument briefing.",
                 behavior=types.Behavior.BLOCKING,
                 parameters=types.Schema(type="OBJECT", properties={
                     "intent": types.Schema(type="STRING", enum=list(ANALYSIS_INTENTS)),
                     "period": types.Schema(type="STRING", enum=list(PERIODS)),
+                    "instrument": types.Schema(type="STRING", description="Catalogue ID or instrument name for instrument_info."),
                     "spoken_language": types.Schema(type="STRING", enum=list(LANGUAGES)),
                 }, required=["intent"]),
             ))
@@ -410,12 +435,25 @@ class GoogleCloud:
         config = self.voice_config(language, draft, live=True, show_transcript=show_transcript)
         async with self.live_client.aio.live.connect(model="gemini-3.8-live", config=config) as session:
             await socket.send_json({"type": "ready"})
+            draft_revision = 0
 
             async def forward_microphone():
+                nonlocal draft, draft_revision
                 while True:
                     frame = await socket.receive()
                     if frame["type"] == "websocket.disconnect":
                         return
+                    if frame.get("text") is not None:
+                        if len(frame["text"]) > 8192:
+                            return 1009
+                        try:
+                            update = VoiceDraftUpdate.model_validate_json(frame["text"])
+                        except ValidationError:
+                            return 1003
+                        if update.revision > draft_revision:
+                            draft = safe_voice_draft(update.draft)
+                            draft_revision = update.revision
+                        continue
                     audio = frame.get("bytes")
                     if not audio or len(audio) > 1280 or len(audio) % 2:
                         return 1003
@@ -427,6 +465,8 @@ class GoogleCloud:
                 spoken_language = None
                 input_text, output_text = [], []
                 interrupted = False
+                utterance_announced = False
+                turn_draft_revision = None
                 analysis_id = 0
 
                 async def send_language(code):
@@ -436,23 +476,38 @@ class GoogleCloud:
                         spoken_language = detected
                         await socket.send_json({"type": "language", "language": detected})
 
+                async def announce_utterance():
+                    nonlocal utterance_announced, turn_draft_revision
+                    if not utterance_announced:
+                        if turn_draft_revision is None:
+                            turn_draft_revision = draft_revision
+                        utterance_announced = True
+                        await socket.send_json({"type": "utterance", "input": "".join(input_text).strip(),
+                                                "input_language": spoken_language})
+
                 while True:
                     turn_complete = False
                     async for message in session.receive():
                         if message.go_away:
                             return
                         if message.tool_call:
+                            await announce_utterance()
                             responses = []
                             for call in message.tool_call.function_calls:
                                 result = {}
                                 if call.name == "propose_purchase_fields":
                                     args = call.args or {}
-                                    fields, options = proposed_fields(args, draft)
-                                    if fields or args.get("purchase_intent") == "yes":
-                                        await socket.send_json({"type": "intent", "intent": "purchase"})
-                                    if fields:
-                                        draft.update(fields)
-                                        await socket.send_json({"type": "fields", "fields": fields})
+                                    options = None
+                                    if turn_draft_revision == draft_revision:
+                                        fields, options = proposed_fields(args, draft)
+                                        if fields:
+                                            draft.update(fields)
+                                        if fields or args.get("purchase_intent") == "yes":
+                                            await socket.send_json({"type": "intent", "intent": "purchase",
+                                                                    "draft_revision": turn_draft_revision})
+                                        if fields:
+                                            await socket.send_json({"type": "fields", "fields": fields,
+                                                                    "draft_revision": turn_draft_revision})
                                     await send_language(args.get("spoken_language"))
                                     preference = args.get("transcript_preference")
                                     if preference in ("show", "hide"):
@@ -467,6 +522,7 @@ class GoogleCloud:
                                         result = await self.live_analysis(
                                             socket, analysis_id, intent, args.get("period"),
                                             spoken_language if language == "auto" else language, get_portfolio,
+                                            args.get("instrument"),
                                         )
                                 responses.append(types.FunctionResponse(
                                     id=call.id, name=call.name, response=result,
@@ -478,14 +534,20 @@ class GoogleCloud:
                             continue
                         if content.input_transcription:
                             transcription = content.input_transcription
+                            if turn_draft_revision is None and (transcription.text or "").strip():
+                                turn_draft_revision = draft_revision
                             input_text.append(transcription.text or "")
                             if transcription.finished:
                                 await send_language(getattr(transcription, "language_code", None))
+                                if "".join(input_text).strip():
+                                    await announce_utterance()
                         if content.interrupted:
                             interrupted = True
                             output_text.clear()
                             await socket.send_json({"type": "interrupted"})
                         if not interrupted:
+                            if content.model_turn and "".join(input_text).strip():
+                                await announce_utterance()
                             if content.output_transcription:
                                 output_text.append(content.output_transcription.text or "")
                             parts = content.model_turn.parts if content.model_turn else None
@@ -515,6 +577,8 @@ class GoogleCloud:
                             input_text.clear()
                             output_text.clear()
                             interrupted = False
+                            utterance_announced = False
+                            turn_draft_revision = None
                     if not turn_complete:
                         return
 
@@ -533,14 +597,22 @@ class GoogleCloud:
                     raise result
             return microphone.result() if microphone in done else 1000
 
-    async def live_analysis(self, socket, identifier, intent, period, language, get_portfolio):
+    async def live_analysis(self, socket, identifier, intent, period, language, get_portfolio, instrument_query=None):
         period = period if period in PERIODS else "week"
         await socket.send_json({"type": "intent", "intent": intent})
-        portfolio = await get_portfolio(period) if intent != "market_news" else None
+        portfolio = await get_portfolio(period) if intent in {"portfolio_update", "portfolio_movers"} else None
+        instrument = None
+        if intent == "instrument_info":
+            options = voice_matches(instrument_query[:120], None) if isinstance(instrument_query, str) else []
+            if len(options) != 1:
+                return {"intent": intent, "catalogue_matches": [{"id": item["id"], "name": item["name"]} for item in options[:8]]}
+            instrument = instrument_snapshot(options[0], today(), period)
         subjects = public_news_subjects(portfolio) if intent == "portfolio_movers" else ()
+        if instrument:
+            subjects = (instrument_news_subject(instrument),)
         needs_news = intent == "market_news" or bool(subjects)
         news = {"status": "loading" if needs_news else "none", "items": [], "queries": []}
-        result = {"intent": intent, "period": period, "portfolio": portfolio, "news": news}
+        result = {"intent": intent, "period": period, "portfolio": portfolio, "instrument": instrument, "news": news}
         await socket.send_json({"type": "analysis", "id": identifier, **result})
         if needs_news:
             try:
@@ -551,5 +623,9 @@ class GoogleCloud:
             await socket.send_json({"type": "analysis", "id": identifier, **result})
         # The model needs the headline facts and valuation summary, while charts and links stay in the UI.
         summary = {key: value for key, value in portfolio.items() if key != "trend"} if portfolio else None
+        instrument_summary = {key: value for key, value in instrument.items() if key != "trend"} if instrument else None
+        if instrument and instrument.get("trend"):
+            instrument_summary["latest_mark"] = instrument["trend"][-1]
         return {"intent": intent, "portfolio": summary, "portfolio_prices": "synthetic demo data",
+                "instrument": instrument_summary,
                 "news_status": result["news"]["status"], "news": [item["text"] for item in result["news"]["items"]]}

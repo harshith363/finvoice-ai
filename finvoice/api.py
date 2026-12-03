@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from .analysis import portfolio_snapshot
 from .bonds import (ASSET_CATEGORIES, LANGUAGES, PORTFOLIO_CATALOG,
                     BondPurchase, DetailValues, PortfolioPurchase, today, validate_purchase)
-from .cloud import GoogleCloud, VOICE_FIELDS, voice_field_limit
+from .cloud import GoogleCloud, VOICE_FIELDS, safe_voice_draft, voice_field_limit
 from .localization import ENGLISH, TRANSLATABLE_DETAILS, translatable_text, uses_latin_script
 from .market import BOND_TYPES, INSTRUMENTS, PROVENANCE, PUBLIC_INSTRUMENTS, SERIES, holding_valuation
 from .portfolio_details import (ASSET_TYPES, COMMODITY_DETAILS, COMMODITY_UNITS, COMMON_DETAILS,
@@ -35,17 +35,6 @@ class VoiceSession(BaseModel):
     language: str = ENGLISH
     draft: dict[str, str] = Field(default_factory=dict, max_length=len(VOICE_FIELDS))
     show_transcript: bool | None = None
-
-
-def safe_voice_draft(draft):
-    fields = {field: draft[field][:voice_field_limit(field)] for field in VOICE_FIELDS if field in draft}
-    item = INSTRUMENTS.get(fields.get("instrument"))
-    fields.pop("name", None)
-    if item and fields.get("commodity_type") not in {"etf", "futures"}:
-        fields["category"] = item["category"]
-    else:
-        fields.pop("instrument", None)
-    return fields
 
 
 def holding_category(holding):
@@ -303,6 +292,11 @@ def create_app():
             await socket.close(code=1011, reason="Voice is unavailable. Try again or use the form.")
 
     if Path("dist/index.html").is_file():
+        @app.get("/holdings", include_in_schema=False)
+        @app.get("/market-analysis", include_in_schema=False)
+        def portfolio_page():
+            return FileResponse("dist/index.html")
+
         app.mount("/", StaticFiles(directory="dist", html=True), name="web")
     return app
 

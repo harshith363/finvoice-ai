@@ -6,6 +6,8 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
   let socket;
   let ready = false;
   let stopped = false;
+  let draftRevision = 0;
+  let pendingDraft;
   let nextPlaybackTime = 0;
   const playing = new Set();
   const startupTimeout = window.setTimeout(() => {
@@ -32,6 +34,13 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
     if (stopped) return;
     stop();
     onEvent({ type: 'closed', message });
+  }
+
+  function flushDraft() {
+    if (!stopped && ready && pendingDraft && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(pendingDraft));
+      pendingDraft = undefined;
+    }
   }
 
   function play(audio) {
@@ -109,7 +118,9 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
         if (event.type === 'ready') {
           ready = true;
           window.clearTimeout(startupTimeout);
+          flushDraft();
         }
+        if (event.draft_revision !== undefined && event.draft_revision !== draftRevision) return;
         if (event.type === 'interrupted') interrupt();
         onEvent(event);
       };
@@ -120,5 +131,11 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
 
   // Defer setup so the caller has installed its cleanup handler before events fire.
   queueMicrotask(connect);
-  return stop;
+  return {
+    stop,
+    updateDraft(draft) {
+      pendingDraft = { type: 'draft', revision: ++draftRevision, draft };
+      flushDraft();
+    },
+  };
 }

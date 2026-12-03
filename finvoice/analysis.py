@@ -4,15 +4,35 @@ from bisect import bisect_right
 from datetime import timedelta
 
 from .bonds import ASSET_CATEGORIES
-from .market import DAYS, HISTORY_END, INSTRUMENTS, holding_valuation
+from .market import BOND_TYPES, DAYS, HISTORY_END, INSTRUMENTS, SERIES, holding_valuation
 
 
 PERIODS = {"session": 1, "week": 7, "month": 30, "quarter": 90}
-ANALYSIS_INTENTS = ("portfolio_update", "portfolio_movers", "market_news")
+ANALYSIS_INTENTS = ("portfolio_update", "portfolio_movers", "market_news", "instrument_info")
+
+
+def price_window(valuation_date, period):
+    end_index = bisect_right(DAYS, min(valuation_date, HISTORY_END)) - 1
+    if end_index < 0:
+        return 0, end_index
+    if period == "session":
+        return max(0, end_index - 1), end_index
+    start = DAYS[end_index] - timedelta(days=PERIODS[period])
+    return max(0, bisect_right(DAYS, start) - 1), end_index
+
+
+def instrument_snapshot(item, valuation_date, period):
+    details = {key: value for key, value in item.items() if key != "anchor"}
+    if item["category"] in BOND_TYPES:
+        return details
+    start, end = price_window(valuation_date, period)
+    points = SERIES[item["id"]]["history"][start:end + 1]
+    details["trend"] = [{"date": point["date"], "value_paise": point["close_paise"]} for point in points]
+    return details
 
 
 def portfolio_snapshot(holdings, valuation_date, period):
-    end_index = bisect_right(DAYS, min(valuation_date, HISTORY_END)) - 1
+    start_index, end_index = price_window(valuation_date, period)
     totals = {
         "holdings": len(holdings),
         "invested_paise": sum(holding["cost_paise"] for holding in holdings),
@@ -31,9 +51,6 @@ def portfolio_snapshot(holdings, valuation_date, period):
         return totals
 
     end = DAYS[end_index]
-    days = PERIODS[period]
-    start_index = end_index - 1 if period == "session" else bisect_right(DAYS, end - timedelta(days=days)) - 1
-    start_index = max(0, start_index)
     start = DAYS[start_index]
     totals.update(as_of=end.isoformat(), from_date=start.isoformat())
     latest, comparable = [], []
@@ -77,11 +94,13 @@ def public_news_subjects(snapshot):
     subjects = []
     # Each name comes from the public instrument catalogue. Holdings and prices stay private.
     for mover in snapshot["contributors"]:
-        item = INSTRUMENTS[mover["id"]]
-        if item["category"] == "government_bond":
-            subject = "Reserve Bank of India monetary policy and Indian government bond yields"
-        else:
-            subject = item.get("issuer") or item["name"]
+        subject = instrument_news_subject(INSTRUMENTS[mover["id"]])
         if subject not in subjects:
             subjects.append(subject)
     return subjects[:3]
+
+
+def instrument_news_subject(item):
+    if item["category"] == "government_bond":
+        return "Reserve Bank of India monetary policy and Indian government bond yields"
+    return item.get("issuer") or item["name"]

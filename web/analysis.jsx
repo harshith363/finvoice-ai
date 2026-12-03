@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 
-function PortfolioTrend({ points, formatDate, t }) {
+function AnalysisTrend({ points, formatDate, caption }) {
   const canvas = useRef(null);
   useEffect(() => {
     const node = canvas.current;
@@ -16,7 +16,7 @@ function PortfolioTrend({ points, formatDate, t }) {
       const min = Math.min(...values);
       const span = Math.max(...values) - min || 1;
       ctx.scale(scale, scale);
-      ctx.strokeStyle = '#176246';
+      ctx.strokeStyle = '#6139b4';
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -34,7 +34,7 @@ function PortfolioTrend({ points, formatDate, t }) {
   }, [points]);
 
   return <figure className="voice-trend">
-    <figcaption>{t('Value of holdings priced at both dates')}</figcaption>
+    <figcaption>{caption}</figcaption>
     <canvas ref={canvas} className="market-chart" aria-hidden="true" />
     <div className="market-chart-dates"><span>{formatDate(points[0].date)}</span><span>{formatDate(points.at(-1).date)}</span></div>
   </figure>;
@@ -56,7 +56,8 @@ function PortfolioAnalysis({ data, locale }) {
         {data.change_bps != null && ` (${percent(data.change_bps / 10_000)})`}</strong></li>}
       {data.value_paise != null && data.change_paise == null && <li>{t('No holdings have prices at both ends of this period.')}</li>}
     </ul>
-    {data.trend.length > 1 && <PortfolioTrend points={data.trend} {...{ t, formatDate }} />}
+    {data.trend.length > 1 && <AnalysisTrend points={data.trend} formatDate={formatDate}
+      caption={t('Value of holdings priced at both dates')} />}
     {data.contributors.length > 0 && <ul className="analysis-movers" aria-label={t('Biggest price contributors')}>
       {data.contributors.map(item => <li key={item.id}>
         <span>{item.name}</span><strong>{signedCost(item.change_paise)}</strong>
@@ -67,21 +68,40 @@ function PortfolioAnalysis({ data, locale }) {
   </>;
 }
 
+function InstrumentAnalysis({ item, locale }) {
+  const { t, number, formatDate, formatCost } = locale;
+  const mark = item.trend?.at(-1);
+  return <>
+    <p className="muted">{[item.venue, item.symbol, item.isin, item.sector].filter(Boolean).join(' · ')}</p>
+    {item.coupon_rate != null && <ul className="analysis-points">
+      <li>{t('Annual coupon (%)')} <strong>{number(item.coupon_rate)}%</strong></li>
+      <li>{t('Annual interest per ₹100 of face value')} <strong>{formatCost(Math.round(item.coupon_rate * 100))}</strong></li>
+      {item.coupon_frequency && <li>{t('Payments per year')} <strong>{number(item.coupon_frequency)}</strong></li>}
+      <li>{t(item.maturity_date ? 'Maturity date' : 'Maturity year')} <strong>
+        {item.maturity_date ? formatDate(item.maturity_date) : String(item.maturity_year)}</strong></li>
+    </ul>}
+    {mark && <p className="muted">{t('Simulated prices as of {date}', { date: formatDate(mark.date) })} ·
+      {' '}<strong>{formatCost(mark.value_paise)}</strong> · {t(item.quote_unit === 'share' ? 'per share' : item.quote_unit)}</p>}
+    {item.trend?.length > 1 && <AnalysisTrend points={item.trend} formatDate={formatDate} caption={t('Simulated price history')} />}
+  </>;
+}
+
 export function AnalysisCard({ report, locale }) {
   const { t } = locale;
-  const { intent, portfolio, news } = report;
+  const { intent, portfolio, instrument, news } = report;
   const heading = {
     portfolio_update: 'Portfolio update',
     portfolio_movers: 'Portfolio movers',
     market_news: 'Market brief',
   }[intent];
   return <article className="analysis-card">
-    <h3>{t(heading)}</h3>
+    <h3>{instrument?.name || t(heading)}</h3>
     {portfolio && <PortfolioAnalysis data={portfolio} locale={locale} />}
+    {instrument && <InstrumentAnalysis item={instrument} locale={locale} />}
     {news.status === 'loading' && <p className="muted" role="status">{t('Checking recent news…')}</p>}
     {news.status === 'unavailable' && <p className="muted">{t('No sourced news is available for this request.')}</p>}
     {news.items.length > 0 && <>
-      {portfolio && <h4>{t('Related public news')}</h4>}
+      {(portfolio || instrument) && <h4>{t('Related public news')}</h4>}
       <ul className="analysis-points">
         {news.items.map(item => <li key={item.text}>{item.text}
           <span className="analysis-sources">{item.sources.map(source => <a key={source.url} href={source.url}

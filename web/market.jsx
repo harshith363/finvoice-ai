@@ -28,9 +28,9 @@ function PriceChart({ series, scenario, formatCost, formatDate, t }) {
       const x = index => 8 + index / (values.length - 1) * (width - 16);
       const y = value => height - 12 - (value - min) / range * (height - 24);
       const boundary = x(history.length - 1);
-      ctx.fillStyle = '#ecf4ff';
+      ctx.fillStyle = '#eee7ff';
       ctx.fillRect(boundary, 0, width - boundary, height);
-      ctx.strokeStyle = '#c7d6e6';
+      ctx.strokeStyle = '#d6c6f1';
       ctx.beginPath();
       ctx.moveTo(boundary, 0);
       ctx.lineTo(boundary, height);
@@ -48,9 +48,9 @@ function PriceChart({ series, scenario, formatCost, formatDate, t }) {
         });
         ctx.stroke();
       }
-      line(history, 0, '#174a7c');
+      line(history, 0, '#5525a0');
       ctx.setLineDash([4, 3]);
-      line([history.at(-1), ...forward], history.length - 1, '#086b58');
+      line([history.at(-1), ...forward], history.length - 1, '#8241b8');
     }
     const observer = new ResizeObserver(draw);
     observer.observe(node);
@@ -71,7 +71,7 @@ function PriceChart({ series, scenario, formatCost, formatDate, t }) {
   </>;
 }
 
-export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale }) {
+export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale, action, pageLink }) {
   const { t, formatCost, formatDate, number } = locale;
   const [category, setCategory] = useState('equity');
   const [selection, setSelection] = useState('RELIANCE');
@@ -120,7 +120,9 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
         <h2 id="demo-market">{t('Demo market data')}</h2>
         <p className="muted">{t('{count} instruments · Simulated history and forward scenarios', { count: number(catalogue.instruments.length) })}</p>
       </div>
-      <button type="button" className="manual-button" onClick={downloadDataset}>{t('Download dataset')}</button>
+      <div className="section-actions">{action}
+        <button type="button" className="manual-button" onClick={downloadDataset}>{t('Download dataset')}</button>
+      </div>
     </div>
     {downloadError && <p className="error" role="alert">{t('Couldn’t download market data.')}</p>}
     <div className={isBond ? 'market-controls market-controls--bond' : 'market-controls'}>
@@ -158,5 +160,6 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
         <dd>{instrument.maturity_date ? formatDate(instrument.maturity_date) : String(instrument.maturity_year)}</dd></div>
     </dl> : displayed.series ? <PriceChart series={displayed.series} scenario={scenario} {...{ formatCost, formatDate, t }} />
       : <p className="muted" role="status">{t(displayed.error ? 'Couldn’t load market data.' : 'Loading market data…')}</p>}
+    {pageLink}
   </section>;
 }
