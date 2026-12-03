@@ -1,6 +1,6 @@
 import workletUrl from './pcm-worklet.js?url';
 
-export function startVoiceSession(settings, onEvent) {
+export function startVoiceSession(settings, onEvent, onMicLevel) {
   let context;
   let stream;
   let socket;
@@ -81,6 +81,10 @@ export function startVoiceSession(settings, onEvent) {
           fail('The voice connection slowed down. Try again or use the form.');
           return;
         }
+        const samples = new Int16Array(data);
+        let sumOfSquares = 0;
+        for (const sample of samples) sumOfSquares += (sample / 32768) ** 2;
+        onMicLevel?.(Math.sqrt(sumOfSquares / samples.length));
         socket.send(data);
       };
       stream.getAudioTracks().forEach(track => {
@@ -97,6 +101,7 @@ export function startVoiceSession(settings, onEvent) {
       socket.onmessage = ({ data }) => {
         if (stopped) return;
         if (typeof data !== 'string') {
+          if (!playing.size) onEvent({ type: 'speaking' });
           play(data);
           return;
         }

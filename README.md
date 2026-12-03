@@ -1,8 +1,21 @@
 # FinVoice · Portfolio
 
-FinVoice records purchases of government bonds, corporate bonds, equities, commodities, and mutual funds. Enter a recognizable name for the instrument. Optional details, such as a bond's maturity date or a fund's plan, can be recorded during entry or added later from **Details** in the holdings list. Enter the total paid or supply a price per unit and let the server calculate the total. The server validates every purchase and saves it only after confirmation. The dashboard shows holdings and asset allocation based on recorded purchase costs.
+FinVoice records purchases from the 95-instrument demo catalogue. Use the purchase form to search by name, symbol or ISIN, then select the instrument. Commodity entry supports physical holdings in compatible units. Previously saved holdings, including mutual funds and custom assets, remain available in **Holdings**. Enter the total paid or supply a price per unit and let the server calculate the total. The server validates every purchase and saves it only after confirmation.
 
-In Google Cloud mode, tap the mic once and speak in Indian English, Hindi, Tamil, Kannada, or Marathi. Gemini Live detects the language, asks for missing details, and asks whether to show the transcript. You can interrupt the reply or continue with another turn while the mic is on. Choose a specific language to set the reply language manually. Edit the purchase details or select **Review purchase** to turn off the mic. The ADK review agent checks catalogue bond purchases in cloud mode.
+Choose English, Hindi, Tamil, Kannada, or Marathi in the header. FinVoice remembers the choice in the browser and uses it for the interface, portfolio display, and voice replies. Tap the mic to ask for a portfolio update, an explanation of recent portfolio moves, or a brief on Indian markets. You can also describe a past purchase to open the purchase form inside the same conversation. Minimize the form to return to the transcript. Edit the purchase details or select **Review purchase** to turn off the mic. The ADK review agent checks catalogue bond purchases in cloud mode.
+
+Portfolio analysis uses the simulated price dataset and shows its valuation date and coverage. Price changes compare holdings that have prices at both start and end, so purchases during the period are excluded from the reported movement. News is retrieved with Google Search grounding and shown with citations. FinVoice uses public instrument names for the news lookup and labels the portfolio prices as simulated.
+
+Google Cloud mode uses Gemini 3.5 Flash to convert custom instrument names and descriptive text to English before saving and to render that text in the selected language. Instrument codes, financial amounts, and dates retain their standard stored formats. Local mode translates the interface and catalogue labels and accepts custom names and text in English.
+
+## Demo market data
+
+The **Demo market data** panel contains 95 reference instruments with real symbols or ISINs. Use **Record purchase** to start a purchase for the selected instrument or **Download dataset** to export the catalogue and all series as JSON. The app generates the same dataset in local and Cloud Run modes without an external market-data connection.
+
+- The fixed universe contains 50 Nifty 50 equities, 10 Government of India securities, 20 listed corporate bond issues, and 15 commodity benchmarks. The reference snapshot was assembled on 3 December 2026. Reference URLs are included in the export.
+- Simulated history covers 3 December 2025 through 2 December 2026. Baseline, risk-on, and risk-off scenarios cover 3 December 2026 through 2 March 2027. All series share a demo weekday calendar that excludes selected holidays. The data has no historical exchange prices or live quotes.
+- Price fields are integer paise per quoted unit. Equities and commodities include open, high, low, and close. Bonds include simulated clean prices per ₹100 of face value and annualized yields in basis points. When only a corporate bond’s maturity year is available, the pricing model uses a midyear date and annual coupons as assumptions.
+- Estimated holding values use the last eligible history mark. Corporate bonds require the face value per bond, and physical commodities require a compatible unit. Commodity marks are benchmarks. Commodity ETFs, expiry-specific futures, and mutual funds have no demo valuation. The dashboard’s estimated price P&L uses priced holdings and excludes coupon and dividend cash flows. Its allocation chart uses purchase cost.
 
 ## Hosted hackathon demo
 
@@ -24,6 +37,19 @@ npm run build
 
 Open [FinVoice locally](http://127.0.0.1:8000). For frontend changes, run `npm run dev` in a second terminal and use the Vite URL. `FINVOICE_DB` overrides the local SQLite path.
 
+### Enable Gemini Live locally
+
+Use a Google Cloud project with billing and access to Gemini Live and Google Search grounding. Sign in with Application Default Credentials, then start FinVoice on loopback with voice enabled. This mode keeps portfolio storage in SQLite and uses the configured Google Cloud project for audio and search.
+
+```sh
+.venv/bin/pip install -r requirements-gcp.txt
+gcloud auth application-default login
+FINVOICE_LOCAL_VOICE=1 GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID \
+  .venv/bin/uvicorn finvoice.api:app --host 127.0.0.1 --port 8000
+```
+
+Open [local FinVoice](http://127.0.0.1:8000), select the mic, and grant microphone access in the browser. Try “How’s my portfolio doing?”, “Why did it go down?”, and “What’s happening in Indian markets today?” The local Gemini Live region defaults to Mumbai and can be set through `FINVOICE_LIVE_REGION`.
+
 ## Google Cloud mode
 
 1. Use the hackathon project with the required Gemini model access and billing. Create a Firestore Native database and enable email/password sign-in in Firebase Authentication. Create a demo user and get the Firebase web API key. Keep Firestore client access disabled because FastAPI owns data access. [Firebase email authentication](https://firebase.google.com/docs/auth/web/password-auth) · [Firestore security rules](https://firebase.google.com/docs/firestore/security/get-started)
@@ -38,6 +64,6 @@ Open [FinVoice locally](http://127.0.0.1:8000). For frontend changes, run `npm r
 | `FINVOICE_AGENT_RESOURCE` | The deployed `projects/.../locations/.../reasoningEngines/...` resource |
 | `FINVOICE_LIVE_REGION` | `asia-south1` by default |
 
-For authenticated cloud testing outside the container, install `requirements-gcp.txt`, set the variables above, and configure Application Default Credentials. Use a secure origin such as localhost or HTTPS for microphone access.
+Deploy the updated bond-review agent before deploying this version to Cloud Run. The agent and API must use the same instrument catalogue. For authenticated cloud testing outside the container, install `requirements-gcp.txt`, set the variables above, and configure Application Default Credentials. Use a secure origin such as localhost or HTTPS for microphone access.
 
 The broker sandbox is a later feature. This flow logs purchases the investor has already made.

@@ -1,27 +1,31 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { startVoiceSession } from './audio';
+import { AnalysisCard } from './analysis';
+import { createLocale, english, languages } from './localization';
+import { MarketPanel } from './market';
 import './style.css';
 
 const emptyDraft = {
-  category: '', instrument: '', name: '', commodity_type: '', quantity_unit: '',
+  category: '', instrument: '', commodity_type: '', quantity_unit: '',
   units: '', purchase_date: '', total_cost: '', unit_price: '',
 };
-const transcriptLabels = {
-  'en-IN': ['Show the transcript in English?', 'Yes', 'No', 'You'],
-  'hi-IN': ['ट्रांसक्रिप्ट हिंदी में दिखाएँ?', 'हाँ', 'नहीं', 'आप'],
-  'ta-IN': ['உரையாடல் உரையைத் தமிழில் காட்டவா?', 'ஆம்', 'இல்லை', 'நீங்கள்'],
-  kn: ['ಲಿಪ್ಯಂತರವನ್ನು ಕನ್ನಡದಲ್ಲಿ ತೋರಿಸಬೇಕೇ?', 'ಹೌದು', 'ಇಲ್ಲ', 'ನೀವು'],
-  'mr-IN': ['संभाषणाचा मजकूर मराठीत दाखवू का?', 'हो', 'नाही', 'तुम्ही'],
-};
+const LocaleContext = createContext(null);
+const useLocale = () => useContext(LocaleContext);
 
-const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
-const unitRupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 6 });
-const quantities = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 6 });
-const percent = new Intl.NumberFormat('en-IN', { style: 'percent', maximumFractionDigits: 1 });
+function savedLanguage() {
+  try {
+    const language = localStorage.getItem('finvoice.language');
+    if (Object.hasOwn(languages, language)) return language;
+  } catch {
+    // The selector still works when browser storage is disabled.
+  }
+  return english;
+}
 
-async function api(path, token, data, method = 'POST') {
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+async function api(path, token, data, method = 'POST', language = english) {
+  const headers = { 'X-FinVoice-Language': language };
+  if (token) headers.Authorization = 'Bearer ' + token;
   const options = { headers };
   if (data !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -39,6 +43,7 @@ async function api(path, token, data, method = 'POST') {
 }
 
 function SignIn({ apiKey, onSignIn }) {
+  const { t, errorText } = useLocale();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -63,12 +68,12 @@ function SignIn({ apiKey, onSignIn }) {
   }
 
   return <section className="panel sign-in">
-    <h1>Sign in to FinVoice</h1>
+    <h1>{t('Sign in to FinVoice')}</h1>
     <form onSubmit={signIn}>
-      <label>Email<input name="email" type="email" autoComplete="username" required /></label>
-      <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
-      <button disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-      {error && <p role="alert">{error}</p>}
+      <label>{t('Email')}<input name="email" type="email" autoComplete="username" required /></label>
+      <label>{t('Password')}<input name="password" type="password" autoComplete="current-password" required /></label>
+      <button disabled={busy}>{t(busy ? 'Signing in…' : 'Sign in')}</button>
+      {error && <p role="alert">{errorText(error)}</p>}
     </form>
   </section>;
 }
@@ -106,16 +111,12 @@ function Icon({ name, size = 20 }) {
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icons[name]}</svg>;
 }
 
-function formatCost(paise) {
-  return rupees.format(paise / 100);
-}
-
-function formatQuantity(holding) {
-  return [quantities.format(holding.units), holding.quantity_unit].filter(Boolean).join(' ');
-}
-
 function PortfolioSummary({ holdings, loading }) {
+  const { t, formatCost, formatDate, number, percent } = useLocale();
   const position = holdings.reduce((total, holding) => total + holding.cost_paise, 0);
+  const valued = holdings.filter(holding => holding.valuation?.value_paise != null);
+  const marketValue = valued.reduce((total, holding) => total + holding.valuation.value_paise, 0);
+  const gain = valued.reduce((total, holding) => total + holding.valuation.gain_paise, 0);
   const allocation = categories.map(category => ({
     ...category,
     cost: holdings.reduce((total, holding) => holding.category === category.id ? total + holding.cost_paise : total, 0),
@@ -130,27 +131,39 @@ function PortfolioSummary({ holdings, loading }) {
   return <section className="panel portfolio-summary" aria-labelledby="summary-title">
     <div className="summary-heading">
       <div>
-        <h2 id="summary-title">Portfolio summary</h2>
-        <p className="muted">Based on recorded purchase costs</p>
+        <h2 id="summary-title">{t('Portfolio summary')}</h2>
+        <p className="muted">{t('Based on recorded purchase costs')}</p>
       </div>
       <span className="summary-icon"><Icon name="trend" /></span>
     </div>
     <div className="position">
-      <span>Total invested</span>
+      <span>{t('Total invested')}</span>
       <strong>{loading ? '…' : formatCost(position)}</strong>
-      <span>{loading ? 'Loading holdings…' : `${holdings.length} ${holdings.length === 1 ? 'holding' : 'holdings'}`}</span>
+      <span>{loading ? t('Loading holdings…')
+        : t(holdings.length === 1 ? '{count} holding' : '{count} holdings', { count: number(holdings.length) })}</span>
     </div>
+    {!loading && holdings.length > 0 && <div className="summary-market">
+      <dl className="market-marks">
+        <div><dt>{t('Estimated market value')}</dt><dd>{valued.length ? formatCost(marketValue) : '—'}</dd></div>
+        <div><dt>{t('Estimated price P&L')}</dt><dd>{valued.length ? formatCost(gain) : '—'}</dd></div>
+      </dl>
+      <p className="muted">{valued.length
+        ? t('Demo prices as of {date} · {priced} of {total} holdings valued', {
+          date: formatDate(valued[0].valuation.date), priced: number(valued.length), total: number(holdings.length),
+        })
+        : t('No holdings have a usable demo price.')}</p>
+    </div>}
     <div className="allocation">
       <div className="donut" aria-hidden="true" style={wedges.length ? {
         background: wedges.length === 1 ? wedges[0].split(' ')[0] : `conic-gradient(${wedges.join(', ')})`,
       } : undefined}>
-        <div><strong>{loading ? '—' : wedges.length}</strong><span>Categories</span></div>
+        <div><strong>{loading ? '—' : number(wedges.length)}</strong><span>{t('Categories')}</span></div>
       </div>
-      <ul className="legend" aria-label="Asset allocation by purchase cost">
+      <ul className="legend" aria-label={t('Asset allocation by purchase cost')}>
         {allocation.map(({ id, cost, name, color }) => <li key={id}>
           <i style={{ background: color }} aria-hidden="true" />
-          <span>{name}</span>
-          <strong>{loading ? '—' : percent.format(position ? cost / position : 0)}</strong>
+          <span>{t(name)}</span>
+          <strong>{loading ? '—' : percent(position ? cost / position : 0)}</strong>
         </li>)}
       </ul>
     </div>
@@ -158,34 +171,37 @@ function PortfolioSummary({ holdings, loading }) {
 }
 
 function Holdings({ holdings, loading, editHolding }) {
+  const { t, formatCost, formatQuantity, formatDate, number, instrumentName } = useLocale();
   const [filter, setFilter] = useState('All holdings');
   const selected = filter === 'All holdings' ? groups : groups.filter(group => group.name === filter);
   return <section className="panel holdings" aria-labelledby="holdings-title">
     <div className="holdings-heading">
-      <h2 id="holdings-title">Holdings</h2>
-      <div className="filters" role="group" aria-label="Filter holdings">
+      <h2 id="holdings-title">{t('Holdings')}</h2>
+      <div className="filters" role="group" aria-label={t('Filter holdings')}>
         {['All holdings', ...groups.map(group => group.name)].map(name => <button type="button" key={name}
-          aria-pressed={filter === name} onClick={() => setFilter(name)}>{name}</button>)}
+          aria-pressed={filter === name} onClick={() => setFilter(name)}>{t(name)}</button>)}
       </div>
     </div>
-    {loading ? <p className="empty-group">Loading holdings…</p> : selected.flatMap(group => categories
+    {loading ? <p className="empty-group">{t('Loading holdings…')}</p> : selected.flatMap(group => categories
       .filter(category => group.categories.includes(category.id))
       .map(({ id, name, color, icon }) => {
         const items = holdings.filter(holding => holding.category === id);
-        return <section className="holding-group" key={id} aria-label={name}>
-          <h3><span style={{ color }}><Icon name={icon} size={18} /></span>{name}<small>{items.length}</small></h3>
-          {items.length ? <div className="table-wrap"><table aria-label={name}>
-            <thead><tr><th scope="col">Instrument</th><th scope="col">Quantity</th><th scope="col">Purchase date</th><th scope="col">Total paid</th></tr></thead>
+        return <section className="holding-group" key={id} aria-label={t(name)}>
+          <h3><span style={{ color }}><Icon name={icon} size={18} /></span>{t(name)}<small>{number(items.length)}</small></h3>
+          {items.length ? <div className="table-wrap"><table aria-label={t(name)}>
+            <thead><tr><th scope="col">{t('Instrument')}</th><th scope="col">{t('Quantity')}</th><th scope="col">{t('Purchase date')}</th><th scope="col">{t('Total paid')}</th><th scope="col">{t('Demo value')}</th></tr></thead>
             <tbody>{items.map(holding => <tr key={holding.id}>
               <th scope="row">
-                {holding.name}<small>{holding.instrument || 'Instrument match pending'}</small>
-                <button className="holding-details-button" type="button" aria-label={`Details for ${holding.name}`}
-                  onClick={() => editHolding(holding)}>Details</button>
+                {instrumentName(holding)}<small>{holding.valuation?.instrument_id || holding.instrument || t('Instrument match pending')}</small>
+                <button className="holding-details-button" type="button" aria-label={t('Details for {name}', { name: instrumentName(holding) })}
+                  onClick={() => editHolding(holding)}>{t('Details')}</button>
               </th>
               <td>{formatQuantity(holding)}</td>
-              <td>{holding.purchase_date}</td><td>{formatCost(holding.cost_paise)}</td>
+              <td><time dateTime={holding.purchase_date}>{formatDate(holding.purchase_date)}</time></td>
+              <td>{formatCost(holding.cost_paise)}</td>
+              <td>{holding.valuation?.value_paise != null ? formatCost(holding.valuation.value_paise) : '—'}</td>
             </tr>)}</tbody>
-          </table></div> : <p className="empty-group">No positions recorded.</p>}
+          </table></div> : <p className="empty-group">{t('No positions recorded.')}</p>}
         </section>;
       }))}
   </section>;
@@ -200,12 +216,13 @@ function detailKeys(config, category, commodityType) {
 }
 
 function DetailFields({ config, fields, values, change }) {
+  const { t } = useLocale();
   return <div className="detail-fields">{fields.map(field => {
     const { label, type, choices } = config.detail_schema[field];
-    return <label key={field}>{label}
+    return <label key={field}>{t(label)}
       {choices ? <select name={field} value={values[field] ?? ''} onChange={change}>
-        <option value="">Choose if known</option>
-        {Object.entries(choices).map(([value, caption]) => <option key={value} value={value}>{caption}</option>)}
+        <option value="">{t('Choose if known')}</option>
+        {Object.entries(choices).map(([value, caption]) => <option key={value} value={value}>{t(caption)}</option>)}
       </select> : <input name={field} type={type} step={type === 'number' ? 'any' : undefined}
         maxLength={type === 'text' ? 160 : undefined} value={values[field] ?? ''} onChange={change} />}
     </label>;
@@ -218,84 +235,116 @@ function scaledQuantity(value) {
   return BigInt((whole || '0') + fraction.padEnd(6, '0'));
 }
 
+function purchaseDetailKeys(config, category, commodityType) {
+  return detailKeys(config, category, commodityType).filter(field => !['isin', 'ticker', 'exchange'].includes(field));
+}
+
 function PurchaseForm({ config, draft, preview, change, prepare, confirm, disabled }) {
+  const { t, formatCost } = useLocale();
+  const [search, setSearch] = useState('');
   const category = draft.category;
   const commodity = category === 'commodity';
-  const fractional = category === 'mutual_fund' || (commodity && draft.commodity_type !== 'futures');
+  const activeInstrument = config.purchase_instruments.find(item => item.id === draft.instrument);
+  const types = [...new Set(config.purchase_instruments.map(item => item.category))];
+  const searchText = search.trim().toLowerCase();
+  const matches = config.purchase_instruments.filter(item => item.category === category &&
+    [item.name, item.symbol, item.isin].some(value => value?.toLowerCase().includes(searchText)));
+  const options = activeInstrument && !matches.includes(activeInstrument) ? [activeInstrument, ...matches] : matches;
   const quantityLabel = {
-    government_bond: 'Bonds', corporate_bond: 'Bonds', equity: 'Shares', mutual_fund: 'Fund units',
+    government_bond: 'Bonds', corporate_bond: 'Bonds', equity: 'Shares',
   }[category] || 'Quantity';
-  const priceUnit = draft.quantity_unit || {
+  const priceUnit = t(draft.quantity_unit || {
     government_bond: 'bond', corporate_bond: 'bond', equity: 'share',
-  }[category] || 'unit';
+  }[category] || 'unit');
   const totalPaise = (scaledQuantity(draft.units) * scaledQuantity(draft.unit_price) + 5_000_000_000n) / 10_000_000_000n;
-  const nameLabel = {
-    government_bond: 'Issuer or bond description', corporate_bond: 'Issuer or bond name',
-    equity: 'Company or security name', commodity: 'Commodity name', mutual_fund: 'Fund or scheme name',
-  }[category];
   return <form className="purchase-form" onSubmit={prepare}>
-    <h3>Purchase details</h3>
+    <h3>{t('Purchase details')}</h3>
     <fieldset disabled={disabled}>
-      <label>Asset type
-        <select name="category" value={category} onChange={change} required>
-          <option value="">Choose an asset type</option>
-          {Object.entries(config.asset_types).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      <label>{t('Asset type')}
+        <select name="category" value={category} onChange={event => { setSearch(''); change(event); }} required>
+          <option value="">{t('Choose an asset type')}</option>
+          {types.map(id => <option key={id} value={id}>{t(config.asset_types[id])}</option>)}
         </select>
       </label>
-      {nameLabel && <label>{nameLabel}
-        <input name="name" value={draft.instrument ? config.catalog[draft.instrument] : draft.name}
-          onChange={change} maxLength={120} required />
-      </label>}
-      {commodity && <div className="fields">
-        <label>Holding type
-          <select name="commodity_type" value={draft.commodity_type} onChange={change} required>
-            <option value="">Choose a type</option>
-            <option value="physical">Physical</option><option value="etf">ETF</option><option value="futures">Futures</option>
+      {category && <>
+        <label>{t('Search by name, symbol or ISIN')}
+          <input type="search" value={search} onChange={event => setSearch(event.target.value)} />
+        </label>
+        <label>{t('Instrument')}
+          <select name="instrument" value={draft.instrument} onChange={event => { setSearch(''); change(event); }} required>
+            <option value="">{t('Choose a catalogue instrument')}</option>
+            {options.map(item => <option key={item.id} value={item.id}>
+              {[item.name, item.symbol || item.isin, item.symbol && item.isin !== item.symbol && item.isin].filter(Boolean).join(' · ')}
+            </option>)}
           </select>
         </label>
-        <label>Quantity unit
+        {searchText && !matches.length && <p className="muted" role="status">{t('No catalogue matches.')}</p>}
+      </>}
+      {commodity && activeInstrument && <label>{t('Quantity unit')}
           <select name="quantity_unit" value={draft.quantity_unit} onChange={change} required>
-            <option value="">Choose a unit</option>
-            {(config.commodity_units[draft.commodity_type] ?? []).map(unit => <option key={unit}>{unit}</option>)}
+            <option value="">{t('Choose a unit')}</option>
+            {activeInstrument.quantity_units.map(unit => <option key={unit} value={unit}>{t(unit)}</option>)}
           </select>
-        </label>
-      </div>}
+      </label>}
       <div className="fields">
-        <label>{quantityLabel}<input name="units" type="number" min={fractional ? '0.000001' : '1'}
-          max="1000000" step={fractional ? '0.000001' : '1'} value={draft.units} onChange={change} required /></label>
-        <label>Purchase date<input name="purchase_date" type="date" value={draft.purchase_date} onChange={change} required /></label>
+        <label>{t(quantityLabel)}<input name="units" type="number" min={commodity ? '0.000001' : '1'}
+          max="1000000" step={commodity ? '0.000001' : '1'} value={draft.units} onChange={change} required /></label>
+        <label>{t('Purchase date')}<input name="purchase_date" type="date" value={draft.purchase_date} onChange={change} required /></label>
       </div>
-      <p className="muted" id="price-help">Enter the total paid or the actual price paid per {priceUnit}.</p>
+      <p className="muted" id="price-help">{t('Enter the total paid or the actual price paid per {unit}.', { unit: priceUnit })}</p>
       <div className="fields purchase-prices" aria-describedby="price-help">
-        <label>Price per {priceUnit} (₹)
+        <label>{t('Price per {unit} (₹)', { unit: priceUnit })}
           <input name="unit_price" type="number" min="0.000001" step="0.000001" value={draft.unit_price} onChange={change} />
         </label>
-        <label>Total amount paid (₹)
+        <label>{t('Total amount paid (₹)')}
           <input name="total_cost" type="number" min="0.01" step="0.01" value={draft.total_cost} onChange={change} required={!draft.unit_price} />
         </label>
       </div>
       {totalPaise > 0 && totalPaise <= 999_999_999_999n && <p className="purchase-total">
-        <span>Calculated total</span><output>{formatCost(preview?.cost_paise ?? Number(totalPaise))}</output>
+        <span>{t('Calculated total')}</span><output>{formatCost(preview?.cost_paise ?? Number(totalPaise))}</output>
       </p>}
       {category && <details className="optional-details" open={preview && Object.keys(preview.details).length ? true : undefined}>
-        <summary>Optional details</summary>
-        <p className="muted">{config.identifier_help[category]}</p>
-        <DetailFields config={config} fields={detailKeys(config, category, draft.commodity_type)} values={draft} change={change} />
+        <summary>{t('Optional details')}</summary>
+        <DetailFields config={config} fields={purchaseDetailKeys(config, category, draft.commodity_type)}
+          values={preview ? { ...preview.details, ...preview.display } : draft} change={change} />
       </details>}
     </fieldset>
     <div className="dialog-actions">
-      {preview ? <button key="confirm" type="button" disabled={disabled} onClick={confirm}><Icon name="check" size={17} /> Confirm and save</button>
-        : <button key="review" type="submit" disabled={disabled}>Review purchase <Icon name="arrow" size={16} /></button>}
+      {preview ? <button key="confirm" type="button" disabled={disabled} onClick={confirm}><Icon name="check" size={17} /> {t('Confirm and save')}</button>
+        : <button key="review" type="submit" disabled={disabled}>{t('Review purchase')} <Icon name="arrow" size={16} /></button>}
     </div>
   </form>;
 }
 
+function VoiceControl({ available, voiceState, busy, toggle, waveform }) {
+  const { t } = useLocale();
+  const statusId = useId();
+  const active = Boolean(voiceState);
+  const status = {
+    connecting: 'Connecting microphone…',
+    listening: 'Mic is on. You can speak at any time.',
+    speaking: 'FinVoice is speaking…',
+    checking: 'Checking your request…',
+  }[voiceState] || 'Tap to speak';
+  return <div className="voice-control">
+    <button type="button" className={`mic-button ${voiceState}`} disabled={busy || !available}
+      aria-label={t(active ? 'Turn mic off' : 'Start voice chat')} aria-describedby={statusId} onClick={toggle}>
+      <Icon name={active ? 'stop' : 'mic'} size={38} />
+    </button>
+    {available && <div ref={waveform} className="voice-waveform" aria-hidden="true">
+      {Array.from({ length: 11 }, (_, index) => <i key={index} />)}
+    </div>}
+    <span id={statusId} className="mic-label" role="status">{t(available ? status : 'Voice recording is available in Google Cloud mode.')}</span>
+  </div>;
+}
+
 function PurchaseDialog({
-  open, onDismiss, busy, voiceState, preview, messages, transcriptLanguage, showTranscript, setShowTranscript,
-  error, voice, form,
+  open, onDismiss, busy, preview, messages, showTranscript, setShowTranscript,
+  error, voice, voiceAvailable, form, purchaseOpen, purchaseMinimized, togglePurchase, intent, partial,
 }) {
-  const labels = transcriptLabels[transcriptLanguage];
-  const visibleMessages = showTranscript ? messages : [];
+  const locale = useLocale();
+  const { t, language, formatCost, formatUnitCost, formatQuantity, formatDate, instrumentName } = locale;
+  const visibleMessages = showTranscript ? messages : messages.filter(message => message.report);
   const dialog = useRef(null);
   const title = useRef(null);
   const chat = useRef(null);
@@ -311,56 +360,64 @@ function PurchaseDialog({
     if (preview) title.current.focus();
   }, [preview]);
   useEffect(() => {
-    if (open) chat.current.scrollTop = chat.current.scrollHeight;
-  }, [open, messages, showTranscript, preview]);
+    if (open && chat.current) chat.current.scrollTop = chat.current.scrollHeight;
+  }, [open, messages, showTranscript, preview, partial]);
 
   return <dialog ref={dialog} className="purchase-dialog" aria-labelledby="purchase-title" onCancel={event => {
     event.preventDefault();
     if (!busy) onDismiss();
   }}>
     <div className="dialog-header">
-      <div><span className="brand-icon"><Icon name="logo" size={19} /></span><h2 id="purchase-title" ref={title} tabIndex={-1}>{preview ? 'Confirm purchase' : 'Add a purchase'}</h2></div>
-      <button className="icon-button" type="button" aria-label="Close purchase" disabled={busy} onClick={onDismiss}><Icon name="close" /></button>
+      <div><span className="brand-icon"><Icon name="logo" size={19} /></span><h2 id="purchase-title" ref={title} tabIndex={-1}>{t(preview ? 'Confirm purchase' : intent === 'purchase' ? 'Add a purchase' : 'FinVoice chat')}</h2></div>
+      <button className="icon-button" type="button" aria-label={t('Close purchase')} disabled={busy} onClick={onDismiss}><Icon name="close" /></button>
     </div>
-    <div className="dialog-body">
-      <section className="purchase-chat" aria-label="Purchase chat">
-        <h3>FinVoice chat</h3>
-        <div className="chat-messages" ref={chat} aria-live="polite">
-          {!visibleMessages.length && !preview && <p className="chat-message">{voice
-            ? 'Tell me what you bought, when, how many, and the price.' : 'Enter your purchase details, then review them before saving.'}</p>}
-          {visibleMessages.map(({ input, reply, inputLanguage, replyLanguage }, index) => {
-            const investor = (transcriptLabels[inputLanguage] ?? transcriptLabels['en-IN'])[3];
-            return <React.Fragment key={index}>
-              {input && <p className="chat-message" lang={inputLanguage}><strong>{investor}</strong> {input}</p>}
-              {reply && <p className="chat-message" lang={replyLanguage}><strong>FinVoice</strong> {reply}</p>}
-            </React.Fragment>;
-          })}
-          {preview && <p className="chat-message">
-            {preview.unit_price && <><strong>{formatQuantity(preview)} × {unitRupees.format(preview.unit_price)} = {formatCost(preview.cost_paise)}</strong><br /></>}
-            Confirming will add <strong>{formatCost(preview.cost_paise)}</strong> to your recorded investment in {preview.name}.
-          </p>}
+    <div className="voice-dialog-body">
+      <section className="purchase-chat voice-conversation" aria-label={t('FinVoice chat')}>
+        {!preview && <div className="voice-toolbar">{voice}</div>}
+        <div className={preview ? 'chat-messages has-preview' : 'chat-messages'} ref={chat} aria-live="polite">
+          {!visibleMessages.length && !preview && <p className="chat-message">{t(voiceAvailable
+            ? 'Ask about your portfolio or markets, or tell me what you bought.' : 'Enter your purchase details, then review them before saving.')}</p>}
+          {visibleMessages.map(({ input, reply, inputLanguage, report }, index) => report ?
+            <AnalysisCard key={report.id} report={report} locale={locale} /> : <React.Fragment key={index}>
+              {input && <p className="chat-message voice-user"><strong>{t('You')}</strong> <span lang={inputLanguage}>{input}</span></p>}
+              {reply && <p className="chat-message"><strong>FinVoice</strong> {reply}</p>}
+            </React.Fragment>)}
+          {showTranscript && partial.input && <p className="chat-message voice-user" aria-live="off"><strong>{t('You')}</strong> {partial.input}</p>}
+          {showTranscript && partial.reply && <p className="chat-message" aria-live="off"><strong>FinVoice</strong> {partial.reply}</p>}
+          {preview && <div className="chat-message">
+            <dl className="preview-summary">
+              <div><dt>{t('Quantity')}</dt><dd>{formatQuantity(preview)}</dd></div>
+              <div><dt>{t('Purchase date')}</dt><dd><time dateTime={preview.purchase_date}>{formatDate(preview.purchase_date)}</time></dd></div>
+              {preview.unit_price && <div><dt>{t('Total paid')}</dt>
+                <dd>{formatQuantity(preview)} × {formatUnitCost(preview.unit_price)} = {formatCost(preview.cost_paise)}</dd></div>}
+            </dl>
+            <p>{t('Confirming will add {cost} to your recorded investment in {name}.', {
+              cost: formatCost(preview.cost_paise), name: instrumentName(preview),
+            })}</p>
+            {preview.display_unavailable && <p className="muted">{t('Some text is shown in its saved language.')}</p>}
+          </div>}
         </div>
-        {voice && <div className="chat-controls">{voice}</div>}
-        {voiceState && <p className="muted" role="status">{voiceState === 'connecting'
-          ? 'Connecting microphone…' : 'Mic is on. You can speak at any time.'}</p>}
-        {labels && <fieldset className="transcript-choice" lang={transcriptLanguage}>
-          <legend>{labels[0]}</legend>
-          <div>
-            <button className="secondary" type="button" aria-pressed={showTranscript === true}
-              onClick={() => setShowTranscript(true)}>{labels[1]}</button>
-            <button className="secondary" type="button" aria-pressed={showTranscript === false}
-              onClick={() => setShowTranscript(false)}>{labels[2]}</button>
-          </div>
-        </fieldset>}
-        {busy && <p className="muted" role="status">Working…</p>}
+        {voiceAvailable && messages.length > 0 && <div className="voice-transcript-control" lang={language}>
+          <button className="secondary" type="button" onClick={() => setShowTranscript(!showTranscript)}>
+            {t(showTranscript ? 'Hide transcript' : 'Show transcript')}
+          </button>
+        </div>}
+        {busy && <p className="muted" role="status">{t('Working…')}</p>}
       </section>
-      {form}
+      {purchaseOpen && <section className="voice-purchase-sheet" aria-label={t('Purchase details')}>
+        <div className="voice-sheet-header">
+          <button type="button" className="secondary" aria-expanded={!purchaseMinimized}
+            aria-controls="voice-purchase-form" onClick={togglePurchase}>{t(purchaseMinimized ? 'Restore purchase form' : 'Minimize purchase form')}</button>
+        </div>
+        <div id="voice-purchase-form" hidden={purchaseMinimized}>{form}</div>
+      </section>}
       {error && <p className="error dialog-error" role="alert">{error}</p>}
     </div>
   </dialog>;
 }
 
 function HoldingDetailsDialog({ config, holding, token, dismiss, onSave }) {
+  const { t, language, errorText, instrumentName } = useLocale();
   const dialog = useRef(null);
   const [changes, setChanges] = useState({});
   const [busy, setBusy] = useState(false);
@@ -378,7 +435,7 @@ function HoldingDetailsDialog({ config, holding, token, dismiss, onSave }) {
     setBusy(true);
     setError('');
     try {
-      onSave(await api(`holdings/${holding.id}/details`, token, changes, 'PATCH'));
+      onSave(await api(`holdings/${holding.id}/details`, token, changes, 'PATCH', language));
     } catch (failure) {
       setError(failure.message);
       setBusy(false);
@@ -391,59 +448,117 @@ function HoldingDetailsDialog({ config, holding, token, dismiss, onSave }) {
       if (!busy) dismiss();
     }}>
     <div className="dialog-header">
-      <h2 id="holding-details-title">Details for {holding.name}</h2>
-      <button className="icon-button" type="button" aria-label="Close holding details" onClick={dismiss} disabled={busy}>
+      <h2 id="holding-details-title">{t('Details for {name}', { name: instrumentName(holding) })}</h2>
+      <button className="icon-button" type="button" aria-label={t('Close holding details')} onClick={dismiss} disabled={busy}>
         <Icon name="close" />
       </button>
     </div>
     <form className="holding-details-form" onSubmit={save}>
-      <p className="muted">{config.identifier_help[holding.category]}</p>
+      <p className="muted">{t(config.identifier_help[holding.category])}</p>
+      {holding.display_unavailable && <p className="muted">{t('Some text is shown in its saved language.')}</p>}
+      {!config.voice && language !== english && <p className="muted">{t('Enter custom names and text in English in local mode.')}</p>}
       <fieldset disabled={busy}>
         <DetailFields config={config} fields={detailKeys(config, holding.category, holding.commodity_type)}
-          values={{ ...holding.details, ...changes }} change={change} />
+          values={{ ...holding.details, ...holding.display, ...changes }} change={change} />
       </fieldset>
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p className="error" role="alert">{errorText(error)}</p>}
       <div className="dialog-actions">
-        <button disabled={busy || !Object.keys(changes).length}>Save details</button>
+        <button disabled={busy || !Object.keys(changes).length}>{t('Save details')}</button>
       </div>
     </form>
   </dialog>;
 }
 
 function Workspace({ config, token }) {
+  const locale = useLocale();
+  const { t, language, errorText, instrumentName } = locale;
   const [draft, setDraft] = useState(emptyDraft);
   const [holdings, setHoldings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [holdingsError, setHoldingsError] = useState('');
+  const [market, setMarket] = useState(null);
+  const [marketError, setMarketError] = useState(false);
   const [preview, setPreview] = useState(null);
   const [editingHolding, setEditingHolding] = useState(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [status, setStatus] = useState('');
-  const [language, setLanguage] = useState('auto');
+  const [status, setStatus] = useState(null);
   const [voiceState, setVoiceState] = useState('');
-  const [spokenLanguage, setSpokenLanguage] = useState(null);
-  const [showTranscript, setShowTranscript] = useState(null);
+  const [showTranscript, setShowTranscript] = useState(true);
   const [messages, setMessages] = useState([]);
+  const [partial, setPartial] = useState({});
+  const [intent, setIntent] = useState('');
+  const [purchaseOpen, setPurchaseOpen] = useState(false);
+  const [purchaseMinimized, setPurchaseMinimized] = useState(false);
   const [unclassifiedAmount, setUnclassifiedAmount] = useState('');
   const stopVoice = useRef(null);
+  const voiceSessionId = useRef(0);
+  const currentIntent = useRef('');
+  const panelWaveform = useRef(null);
+  const dialogWaveform = useRef(null);
+  const micSamples = useRef(Array(11).fill(0));
+  const getMarket = useCallback((instrument = '') => api(`market${instrument ? `/${encodeURIComponent(instrument)}` : ''}`, token), [token]);
 
   useEffect(() => {
     let active = true;
-    api('holdings', token).then(items => {
+    setLoading(true);
+    setHoldings([]);
+    setHoldingsError('');
+    api('holdings', token, undefined, 'GET', language).then(items => {
       if (active) setHoldings(previous => [...previous, ...items.filter(item => !previous.some(saved => saved.id === item.id))]);
     }).catch(failure => { if (active) setHoldingsError(failure.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [token]);
+  }, [token, language]);
 
   useEffect(() => () => stopVoice.current?.(), []);
+
+  useEffect(() => {
+    let active = true;
+    setMarketError(false);
+    getMarket().then(data => { if (active) setMarket(data); })
+      .catch(() => { if (active) setMarketError(true); });
+    return () => { active = false; };
+  }, [getMarket]);
+
+  function drawMicLevel(level) {
+    micSamples.current.shift();
+    micSamples.current.push(Math.min(1, level * 6));
+    for (const waveform of [panelWaveform.current, dialogWaveform.current]) {
+      if (!waveform) continue;
+      micSamples.current.forEach((sample, index) => {
+        const shape = 1 - Math.abs(index - 5) * 0.11;
+        waveform.children[index].style.setProperty('--level', 0.12 + sample * shape * 0.88);
+      });
+    }
+  }
 
   function endVoice() {
     stopVoice.current?.();
     stopVoice.current = null;
+    micSamples.current.fill(0);
+    drawMicLevel(0);
     setVoiceState('');
+    setPartial({});
+  }
+
+  function changeIntent(next) {
+    if (currentIntent.current === next) return;
+    currentIntent.current = next;
+    setIntent(next);
+    if (next === 'purchase') {
+      setPurchaseOpen(true);
+      setPurchaseMinimized(false);
+    } else if (next) {
+      setPurchaseMinimized(true);
+    }
+  }
+
+  function openManual() {
+    changeIntent('purchase');
+    setPurchaseMinimized(false);
+    setOpen(true);
   }
 
   function change(event) {
@@ -453,18 +568,14 @@ function Workspace({ config, token }) {
     setDraft(previous => {
       const updated = { ...previous, [name]: value };
       if (priceField && value) updated[name === 'total_cost' ? 'unit_price' : 'total_cost'] = '';
-      if (name === 'name') updated.instrument = '';
-      if (name === 'category') {
-        updated.instrument = '';
-        updated.name = '';
-        updated.commodity_type = '';
-        updated.quantity_unit = '';
+      if (name === 'category' || name === 'instrument') {
+        if (name === 'category') updated.instrument = '';
+        const item = config.purchase_instruments.find(instrument => instrument.id === updated.instrument);
+        updated.commodity_type = item?.category === 'commodity' ? 'physical' : '';
+        updated.quantity_unit = item?.quantity_unit ?? '';
         for (const field of Object.keys(config.detail_schema)) {
           if (!config.common_details.includes(field)) delete updated[field];
         }
-      } else if (name === 'commodity_type') {
-        updated.quantity_unit = config.commodity_units[value]?.length === 1 ? config.commodity_units[value][0] : '';
-        for (const field of config.commodity_details[previous.commodity_type] ?? []) delete updated[field];
       }
       return updated;
     });
@@ -478,10 +589,11 @@ function Workspace({ config, token }) {
     if (!config.voice || stopVoice.current) return;
     setPreview(null);
     setError('');
-    setStatus('');
+    setStatus(null);
     setVoiceState('connecting');
 
-    let detected = spokenLanguage;
+    let inputLanguage = language;
+    const sessionId = ++voiceSessionId.current;
     stopVoice.current = startVoiceSession({
       token, language, draft: { ...draft, unclassified_amount: unclassifiedAmount }, show_transcript: showTranscript,
     }, event => {
@@ -489,9 +601,29 @@ function Workspace({ config, token }) {
         case 'ready':
           setVoiceState('listening');
           break;
+        case 'speaking':
+          setVoiceState('speaking');
+          break;
+        case 'interrupted':
+          setVoiceState('listening');
+          setPartial({});
+          break;
+        case 'intent':
+          changeIntent(event.intent);
+          if (event.intent !== 'purchase') setVoiceState('checking');
+          break;
+        case 'analysis': {
+          const report = { ...event, id: `${sessionId}-${event.id}` };
+          setMessages(previous => previous.some(message => message.report?.id === report.id)
+            ? previous.map(message => message.report?.id === report.id ? { report } : message)
+            : [...previous, { report }]);
+          break;
+        }
+        case 'partial':
+          setPartial(event);
+          break;
         case 'language':
-          detected = event.language;
-          setSpokenLanguage(detected);
+          inputLanguage = event.language;
           break;
         case 'fields': {
           const { unclassified_amount, ...fields } = event.fields;
@@ -503,10 +635,11 @@ function Workspace({ config, token }) {
           setShowTranscript(event.show);
           break;
         case 'turn':
+          setVoiceState('listening');
+          setPartial({});
           if (event.input || event.reply) {
             const message = {
-              input: event.input, reply: event.reply,
-              inputLanguage: detected, replyLanguage: language === 'auto' ? detected : language,
+              input: event.input, reply: event.reply, inputLanguage: event.input_language || inputLanguage,
             };
             setMessages(previous => [...previous, message]);
           }
@@ -516,14 +649,14 @@ function Workspace({ config, token }) {
           setError(event.message);
           break;
       }
-    });
+    }, drawMicLevel);
   }
 
   async function reviewPurchase(values) {
     const purchase = Object.fromEntries(Object.keys(emptyDraft).filter(key => values[key]).map(key => [key, values[key]]));
-    const details = Object.fromEntries(detailKeys(config, values.category, values.commodity_type)
+    const details = Object.fromEntries(purchaseDetailKeys(config, values.category, values.commodity_type)
       .filter(key => values[key]).map(key => [key, values[key]]));
-    setPreview(await api('drafts', token, { ...purchase, details }));
+    setPreview(await api('drafts', token, { ...purchase, details }, 'POST', language));
   }
 
   async function prepare(event) {
@@ -532,7 +665,7 @@ function Workspace({ config, token }) {
     endVoice();
     setBusy(true);
     setError('');
-    setStatus('');
+    setStatus(null);
     try {
       await reviewPurchase(draft);
     } catch (failure) {
@@ -548,9 +681,24 @@ function Workspace({ config, token }) {
     setDraft(emptyDraft);
     setUnclassifiedAmount('');
     setPreview(null);
-    setSpokenLanguage(null);
-    setShowTranscript(null);
+    setShowTranscript(true);
     setMessages([]);
+    setPurchaseOpen(false);
+    setPurchaseMinimized(false);
+    changeIntent('');
+    setError('');
+  }
+
+  function recordMarketPurchase(instrument) {
+    const commodity = instrument.category === 'commodity';
+    setDraft({
+      ...emptyDraft,
+      category: instrument.category,
+      instrument: instrument.id,
+      commodity_type: commodity ? 'physical' : '',
+      quantity_unit: commodity ? instrument.quantity_unit : '',
+    });
+    openManual();
     setError('');
   }
 
@@ -558,10 +706,10 @@ function Workspace({ config, token }) {
     setBusy(true);
     setError('');
     try {
-      const saved = await api(`drafts/${preview.id}/confirm`, token, {});
+      const saved = await api(`drafts/${preview.id}/confirm`, token, {}, 'POST', language);
       setHoldings(previous => [saved, ...previous.filter(holding => holding.id !== saved.id)]);
       dismiss();
-      setStatus(`${saved.name} added to your portfolio.`);
+      setStatus({ key: '{name} added to your portfolio.', holdingId: saved.id });
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -570,46 +718,43 @@ function Workspace({ config, token }) {
   }
 
   const toggleVoice = voiceState ? endVoice : beginVoice;
-  const voiceButton = config.voice && <button type="button" disabled={busy} onClick={toggleVoice}>
-    <Icon name={voiceState ? 'stop' : 'mic'} size={18} />{voiceState ? 'Turn mic off' : 'Start voice chat'}
-  </button>;
+  const statusHolding = status && holdings.find(holding => holding.id === status.holdingId);
 
   return <div className="workspace">
-    <div className="page-heading"><h1>Your portfolio</h1><p>Track your holdings and record new purchases.</p></div>
+    <div className="page-heading"><h1>{t('Your portfolio')}</h1><p>{t('Track your holdings and record new purchases.')}</p></div>
     <div className="overview">
       <PortfolioSummary holdings={holdings} loading={loading} />
       <section className="voice-panel" aria-labelledby="voice-title">
-        <h2 id="voice-title">Add by voice</h2>
-        <p>{config.voice ? 'Say what you bought, how many units, when, and what you paid.' : 'Voice recording is available in Google Cloud mode.'}</p>
-        <button type="button" className={`mic-button ${voiceState ? 'recording' : ''}`} disabled={busy}
-          aria-label={voiceState ? 'Turn mic off' : config.voice ? 'Start voice chat' : 'Open manual purchase entry'} onClick={toggleVoice}>
-          <Icon name={voiceState ? 'stop' : 'mic'} size={38} />
-        </button>
-        <span className="mic-label" role="status">{voiceState === 'connecting' ? 'Connecting…'
-          : voiceState ? 'Mic on' : config.voice ? 'Tap to speak' : 'Local demo'}</span>
+        <h2 id="voice-title">{t('FinVoice chat')}</h2>
+        {config.voice && <p>{t('Ask about your portfolio or markets, or tell me what you bought.')}</p>}
+        <VoiceControl available={config.voice} voiceState={voiceState} busy={busy} toggle={toggleVoice} waveform={panelWaveform} />
         <div className="voice-options">
-          {config.voice && <select aria-label="Voice language" value={language} disabled={busy || Boolean(voiceState)} onChange={event => setLanguage(event.target.value)}>
-            <option value="auto">Detect language</option>
-            {Object.entries(config.languages).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-          </select>}
-          <button className="manual-button" type="button" disabled={busy || Boolean(voiceState)} onClick={() => setOpen(true)}><Icon name="plus" size={16} /> Enter manually</button>
+          <button className="manual-button" type="button" disabled={busy || Boolean(voiceState)} onClick={openManual}><Icon name="plus" size={16} /> {t('Enter manually')}</button>
         </div>
       </section>
     </div>
-    {!open && error && <p className="error" role="alert">{error}</p>}
-    {holdingsError && <p className="error" role="alert">Couldn’t load holdings. {holdingsError}</p>}
-    {status && <p className="success" role="status"><Icon name="check" size={18} />{status}</p>}
+    {!open && error && <p className="error" role="alert">{errorText(error)}</p>}
+    {holdingsError && <p className="error" role="alert">{t('Couldn’t load holdings.')} {errorText(holdingsError)}</p>}
+    {statusHolding && <p className="success" role="status"><Icon name="check" size={18} />
+      {t(status.key, { name: instrumentName(statusHolding) })}</p>}
+    {holdings.some(holding => holding.display_unavailable) && <p className="muted">{t('Some text is shown in its saved language.')}</p>}
     <Holdings holdings={holdings} loading={loading} editHolding={setEditingHolding} />
+    {market && <MarketPanel catalogue={market} getMarket={getMarket} onRecord={recordMarketPurchase}
+      assetTypes={config.asset_types} locale={locale} />}
+    {marketError && <p className="error" role="alert">{t('Couldn’t load market data.')}</p>}
     {editingHolding && <HoldingDetailsDialog config={config} holding={editingHolding} token={token}
       dismiss={() => setEditingHolding(null)} onSave={saved => {
         setHoldings(previous => previous.map(holding => holding.id === saved.id ? saved : holding));
         setEditingHolding(null);
-        setStatus(`Details saved for ${saved.name}.`);
+        setStatus({ key: 'Details saved for {name}.', holdingId: saved.id });
       }} />}
-    <PurchaseDialog open={open} onDismiss={dismiss} busy={busy} voiceState={voiceState} preview={preview}
-      messages={messages} transcriptLanguage={spokenLanguage && (language === 'auto' ? spokenLanguage : language)}
+    <PurchaseDialog open={open} onDismiss={dismiss} busy={busy} preview={preview}
+      messages={messages} partial={partial} intent={intent} purchaseOpen={purchaseOpen} purchaseMinimized={purchaseMinimized}
+      togglePurchase={() => setPurchaseMinimized(value => !value)}
       showTranscript={showTranscript}
-      setShowTranscript={setShowTranscript} error={error} voice={voiceButton}
+      setShowTranscript={setShowTranscript} error={errorText(error)}
+      voiceAvailable={config.voice}
+      voice={<VoiceControl available={config.voice} voiceState={voiceState} busy={busy} toggle={toggleVoice} waveform={dialogWaveform} />}
       form={<PurchaseForm config={config} draft={draft} preview={preview} change={change} prepare={prepare}
         confirm={confirm} disabled={busy} />} />
   </div>;
@@ -619,19 +764,36 @@ function App() {
   const [config, setConfig] = useState(null);
   const [error, setError] = useState('');
   const [token, setToken] = useState('');
+  const [language, setLanguage] = useState(savedLanguage);
+  const locale = useMemo(() => createLocale(language), [language]);
+  const { t, errorText } = locale;
   useEffect(() => { api('config').then(setConfig).catch(failure => setError(failure.message)); }, []);
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.title = `FinVoice · ${t('Your portfolio')}`;
+    try {
+      localStorage.setItem('finvoice.language', language);
+    } catch {
+      // This language still applies for the current session.
+    }
+  }, [language, t]);
 
-  return <>
+  return <LocaleContext.Provider value={locale}>
     <header><div className="header-inner">
       <span className="brand"><span className="brand-icon"><Icon name="logo" size={21} /></span>FinVoice</span>
-      {token && <button className="secondary" onClick={() => setToken('')}>Sign out</button>}
+      <div className="header-actions">
+        <select aria-label={t('App language')} value={language} onChange={event => setLanguage(event.target.value)}>
+          {Object.entries(languages).map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
+        </select>
+        {token && <button className="secondary" onClick={() => setToken('')}>{t('Sign out')}</button>}
+      </div>
     </div></header>
     <main>
-      {error ? <p role="alert">Couldn’t load FinVoice. {error}</p> : !config ? <p role="status">Loading FinVoice…</p>
+      {error ? <p role="alert">{t('Couldn’t load FinVoice.')} {errorText(error)}</p> : !config ? <p role="status">{t('Loading FinVoice…')}</p>
         : config.mode === 'gcp' && !token ? <SignIn apiKey={config.firebase_key} onSignIn={setToken} />
-          : <Workspace config={config} token={token} />}
+          : <Workspace key={token} config={config} token={token} />}
     </main>
-  </>;
+  </LocaleContext.Provider>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

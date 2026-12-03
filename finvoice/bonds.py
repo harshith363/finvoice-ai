@@ -5,13 +5,10 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from .portfolio_details import ASSET_TYPES, COMMODITY_UNITS, DETAIL_TEXT_LIMIT, validate_details
+from .market import BOND_TYPES, INSTRUMENTS, quantity_units
+from .portfolio_details import DETAIL_TEXT_LIMIT, validate_details
 
 
-CATALOG = {
-    "DEMO-GILT": "Demo Government Bond",
-    "DEMO-CORP": "Demo Corporate Bond",
-}
 ASSET_CATEGORIES = {
     "DEMO-GILT": "government_bond",
     "DEMO-CORP": "corporate_bond",
@@ -20,13 +17,8 @@ ASSET_CATEGORIES = {
     "DEMO-GOLD": "commodity",
     "DEMO-SILVER": "commodity",
 }
-PORTFOLIO_CATALOG = {
-    **CATALOG,
-    "DEMO-EQUITY": "Demo Equity",
-    "RELIANCE": "Reliance Industries Limited",
-    "DEMO-GOLD": "Demo Gold",
-    "DEMO-SILVER": "Demo Silver",
-}
+PORTFOLIO_CATALOG = {key: item["name"] for key, item in INSTRUMENTS.items()}
+ASSET_CATEGORIES.update({key: item["category"] for key, item in INSTRUMENTS.items()})
 LANGUAGES = {
     "en-IN": "Indian English",
     "hi-IN": "Hindi",
@@ -66,23 +58,19 @@ class PortfolioPurchase(BaseModel):
 
     @model_validator(mode="after")
     def validate_entry(self):
-        if self.instrument:
-            catalog_category = ASSET_CATEGORIES.get(self.instrument)
-            if not catalog_category or (self.category and self.category != catalog_category):
-                raise ValueError("Choose a catalogue instrument in the selected asset type.")
-            legacy_commodity = self.category is None and catalog_category == "commodity"
-            self.category = catalog_category
-            self.name = PORTFOLIO_CATALOG[self.instrument]
-        else:
-            legacy_commodity = False
-        if not self.name or self.category not in ASSET_TYPES:
-            raise ValueError("Enter an instrument name and asset type.")
-        if self.category == "commodity" and not legacy_commodity:
-            if self.commodity_type is None or self.quantity_unit not in COMMODITY_UNITS[self.commodity_type]:
-                raise ValueError("Choose a commodity holding type and quantity unit.")
+        item = INSTRUMENTS.get(self.instrument)
+        if not item:
+            raise ValueError("Select an instrument from the demo catalogue.")
+        if self.category and self.category != item["category"]:
+            raise ValueError("Choose a catalogue instrument in the selected asset type.")
+        self.category = item["category"]
+        self.name = item["name"]
+        if self.category == "commodity":
+            if self.commodity_type != "physical" or self.quantity_unit not in quantity_units(item):
+                raise ValueError("Choose a compatible physical commodity unit.")
         elif self.commodity_type or self.quantity_unit:
             raise ValueError("Commodity holding type and unit are only used for commodities.")
-        if self.category in {"government_bond", "corporate_bond", "equity"} or self.commodity_type == "futures" or legacy_commodity:
+        if self.category != "commodity":
             if self.units != self.units.to_integral_value():
                 raise ValueError("Enter a whole quantity for this asset.")
         if self.purchase_date > today():
@@ -92,6 +80,10 @@ class PortfolioPurchase(BaseModel):
         if not Decimal("0.01") <= self.cost <= Decimal("9999999999.99"):
             raise ValueError("The calculated total is outside the supported range.")
         self.details = validate_details(self.category, self.commodity_type, self.details)
+        for field, catalogue_field in (("isin", "isin"), ("ticker", "symbol"), ("exchange", "venue")):
+            value = self.details.get(field)
+            if value and value.upper() != item.get(catalogue_field):
+                raise ValueError("Instrument identifiers must match the catalogue selection.")
         return self
 
     @property
@@ -125,14 +117,8 @@ def today() -> date:
 
 
 def validate_purchase(purchase: BondPurchase) -> dict:
-    if purchase.instrument not in CATALOG:
+    if INSTRUMENTS.get(purchase.instrument, {}).get("category") not in BOND_TYPES:
         raise ValueError("Select a bond from the demo catalogue.")
-    return validate_portfolio_purchase(purchase)
-
-
-def validate_portfolio_purchase(purchase: BondPurchase) -> dict:
-    if purchase.instrument not in PORTFOLIO_CATALOG:
-        raise ValueError("Select an instrument from the demo catalogue.")
     if purchase.purchase_date > today():
         raise ValueError("The purchase date must be today or earlier.")
     return {

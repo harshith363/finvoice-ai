@@ -13,7 +13,7 @@ ASSET_TYPES = {
     "mutual_fund": "Mutual funds",
 }
 COMMODITY_UNITS = {
-    "physical": ["g", "kg", "troy oz", "lb", "tonne", "barrel", "unit"],
+    "physical": ["g", "kg", "troy oz", "lb", "tonne", "barrel", "MMBtu", "unit"],
     "etf": ["unit"],
     "futures": ["contract"],
 }

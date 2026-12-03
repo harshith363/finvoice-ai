@@ -10,6 +10,7 @@
 !vite.config.js
 !finvoice/
 !finvoice/*.py
+!finvoice/market_instruments.json
 !web/
 !web/*.js
 !web/*.jsx
