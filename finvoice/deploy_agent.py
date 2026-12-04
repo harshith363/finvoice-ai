@@ -6,7 +6,7 @@ from .agent import make_agent
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Deploy FinVoice bond review to Agent Runtime.")
+    parser = argparse.ArgumentParser(description="Deploy FinVoice review to Agent Runtime.")
     parser.add_argument("--project", required=True)
     parser.add_argument("--region", default="asia-south1")
     parser.add_argument("--staging-bucket", required=True, help="An existing gs:// bucket in the project")
@@ -23,8 +23,8 @@ def main():
     agent = client.agent_engines.create(
         agent=make_agent(),
         config={
-            "display_name": "FinVoice Bond Review",
-            "description": "Validate a past bond purchase against the FinVoice demo policy.",
+            "display_name": "FinVoice Portfolio Review",
+            "description": "Validate recorded bond purchases and review a seeded portfolio against FinVoice demo policies.",
             "staging_bucket": args.staging_bucket,
             "extra_packages": ["./finvoice"],
             "requirements": [

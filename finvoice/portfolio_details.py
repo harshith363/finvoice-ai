@@ -27,6 +27,7 @@ BOND_TERMS = {
     "coupon_frequency": "Coupon frequency",
     "face_value": "Face value per bond (₹)",
     "accrued_interest": "Total accrued interest paid (₹)",
+    "coupons_received": "Confirmed coupons received (₹)",
 }
 LISTING = {"ticker": "Ticker", "exchange": "Exchange", "isin": "ISIN"}
 DETAIL_FIELDS = {
@@ -83,6 +84,7 @@ DETAIL_NUMBERS = {
     "face_value": TypeAdapter(Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]),
     "allotment_nav": TypeAdapter(Annotated[Decimal, Field(gt=0, max_digits=16, decimal_places=6)]),
     "accrued_interest": MONEY,
+    "coupons_received": MONEY,
     "fees": MONEY,
     "taxes": MONEY,
 }

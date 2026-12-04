@@ -66,11 +66,14 @@ class PortfolioPurchase(BaseModel):
         self.category = item["category"]
         self.name = item["name"]
         if self.category == "commodity":
-            if self.commodity_type != "physical" or self.quantity_unit not in quantity_units(item):
+            if item.get("commodity_type") == "etf":
+                if self.commodity_type != "etf" or self.quantity_unit:
+                    raise ValueError("Use ETF units for this instrument.")
+            elif self.commodity_type != "physical" or self.quantity_unit not in quantity_units(item):
                 raise ValueError("Choose a compatible physical commodity unit.")
         elif self.commodity_type or self.quantity_unit:
             raise ValueError("Commodity holding type and unit are only used for commodities.")
-        if self.category != "commodity":
+        if self.category != "mutual_fund" and self.commodity_type != "physical":
             if self.units != self.units.to_integral_value():
                 raise ValueError("Enter a whole quantity for this asset.")
         if self.purchase_date > today():
@@ -80,10 +83,15 @@ class PortfolioPurchase(BaseModel):
         if not Decimal("0.01") <= self.cost <= Decimal("9999999999.99"):
             raise ValueError("The calculated total is outside the supported range.")
         self.details = validate_details(self.category, self.commodity_type, self.details)
-        for field, catalogue_field in (("isin", "isin"), ("ticker", "symbol"), ("exchange", "venue")):
+        for field, catalogue_field in (("isin", "isin"), ("ticker", "symbol"), ("exchange", "venue"),
+                                       ("scheme_code", "scheme_code")):
             value = self.details.get(field)
             if value and value.upper() != item.get(catalogue_field):
                 raise ValueError("Instrument identifiers must match the catalogue selection.")
+        if self.category == "mutual_fund" and (
+            self.details.get("fund_plan", "direct") != "direct" or self.details.get("fund_option", "growth") != "growth"
+        ):
+            raise ValueError("The selected fund is the Direct Growth scheme.")
         return self
 
     @property

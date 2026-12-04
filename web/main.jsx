@@ -1,9 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { startVoiceSession } from './audio';
-import { AnalysisCard } from './analysis';
-import { createLocale, english, languages } from './localization';
+import { AnalysisCard, AnalysisTrend, MarketBriefing } from './analysis';
+import { createLocale, english, languages, marketSource } from './localization';
 import { MarketPanel } from './market';
+import { PlanWorkspace, WorkflowForm, WorkspaceReport, buckets, emptyTask,
+  useWorkspaceData, workflowTitles } from './planning';
+import { TradeForm, TradeHistory, tradeFields } from './trade';
 import './style.css';
 
 const emptyDraft = {
@@ -12,10 +15,11 @@ const emptyDraft = {
 };
 const LocaleContext = createContext(null);
 const useLocale = () => useContext(LocaleContext);
-const pages = { '/': 'Overview', '/holdings': 'Holdings', '/market-analysis': 'Market analysis' };
+const pages = { '/': 'Overview', '/holdings': 'Holdings', '/plan': 'Plan', '/market-analysis': 'Market analysis', '/trade': 'Trade' };
 
 function currentPage() {
   const path = window.location.pathname.replace(/\/$/, '') || '/';
+  if (path === '/mock-orders') return '/trade';
   return Object.hasOwn(pages, path) ? path : '/';
 }
 
@@ -125,12 +129,17 @@ function Icon({ name, size = 20 }) {
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icons[name]}</svg>;
 }
 
-function PortfolioSummary({ holdings, loading }) {
+function PortfolioSummary({ holdings, loading, children }) {
   const { t, formatCost, formatDate, number, percent } = useLocale();
   const position = holdings.reduce((total, holding) => total + holding.cost_paise, 0);
+  const bondIncome = holdings.map(holding => holding.income).filter(Boolean);
+  const annualCoupons = bondIncome.filter(income => income.annual_paise != null);
+  const remainingCoupons = bondIncome.filter(income => income.remaining_paise != null);
   const valued = holdings.filter(holding => holding.valuation?.value_paise != null);
   const marketValue = valued.reduce((total, holding) => total + holding.valuation.value_paise, 0);
   const gain = valued.reduce((total, holding) => total + holding.valuation.gain_paise, 0);
+  const markDates = [...new Set(valued.map(holding => holding.valuation.date))].sort();
+  const sources = [...new Set(valued.map(holding => holding.valuation.source))];
   const allocation = categories.map(category => ({
     ...category,
     cost: holdings.reduce((total, holding) => holding.category === category.id ? total + holding.cost_paise : total, 0),
@@ -156,16 +165,23 @@ function PortfolioSummary({ holdings, loading }) {
       <span>{loading ? t('Loading holdings…')
         : t(holdings.length === 1 ? '{count} holding' : '{count} holdings', { count: number(holdings.length) })}</span>
     </div>
-    {!loading && holdings.length > 0 && <div className="summary-market">
+    {!loading && holdings.some(holding => !holding.income) && <div className="summary-market">
       <dl className="market-marks">
         <div><dt>{t('Estimated market value')}</dt><dd>{valued.length ? formatCost(marketValue) : '—'}</dd></div>
         <div><dt>{t('Estimated price P&L')}</dt><dd>{valued.length ? formatCost(gain) : '—'}</dd></div>
       </dl>
-      <p className="muted">{valued.length
-        ? t('Demo prices as of {date} · {priced} of {total} holdings valued', {
-          date: formatDate(valued[0].valuation.date), priced: number(valued.length), total: number(holdings.length),
-        })
-        : t('No holdings have a usable demo price.')}</p>
+      <p className="muted">{valued.length ? <>
+        {t('{priced} of {total} holdings valued', { priced: number(valued.length), total: number(holdings.length - bondIncome.length) })}
+        {' · '}{formatDate(markDates[0])}{markDates.length > 1 && ` – ${formatDate(markDates.at(-1))}`}
+        {' · '}{sources.map(source => t(marketSource[source] || 'Simulated mark')).join(', ')}
+      </> : t('No holdings have a usable demo price.')}</p>
+    </div>}
+    {bondIncome.length > 0 && <div className="summary-market">
+      <dl className="market-marks">
+        <div><dt>{t('Estimated annual bond interest')}</dt><dd>{annualCoupons.length ? formatCost(annualCoupons.reduce((sum, row) => sum + row.annual_paise, 0)) : '—'}</dd></div>
+        <div><dt>{t('Expected remaining coupons')}</dt><dd>{remainingCoupons.length ? formatCost(remainingCoupons.reduce((sum, row) => sum + row.remaining_paise, 0)) : '—'}</dd></div>
+      </dl>
+      <p className="muted">{t('Based on bonds with the required coupon terms.')}</p>
     </div>}
     <div className="allocation">
       <div className="donut" aria-hidden="true" style={wedges.length ? {
@@ -181,6 +197,7 @@ function PortfolioSummary({ holdings, loading }) {
         </li>)}
       </ul>
     </div>
+    {children && <div className="summary-workflow">{children}</div>}
   </section>;
 }
 
@@ -201,16 +218,19 @@ function Holdings({ holdings, loading, editHolding, compact, actions, navigate }
       </div>}
     {loading ? <p className="empty-group">{t('Loading holdings…')}</p> : shown.map(({ id, name, color, icon }) => {
         const items = holdings.filter(holding => holding.category === id);
+        const bond = id === 'government_bond' || id === 'corporate_bond';
         return <section className="holding-group" key={id} aria-label={t(name)}>
           <h3><span style={{ color }}><Icon name={icon} size={18} /></span>{t(name)}<small>{number(items.length)}</small></h3>
           {items.length === 0 ? <p className="empty-group">{t('No positions recorded.')}</p>
             : compact ? <ul className="holding-preview-list">
               {items.sort((left, right) => right.cost_paise - left.cost_paise).slice(0, 3).map(holding => <li key={holding.id}>
                 <button type="button" onClick={() => editHolding(holding)}>{instrumentName(holding)}</button>
-                <span>{formatCost(holding.cost_paise)}</span>
+                <span>{bond ? `${holding.income?.coupon_rate == null ? '—' : `${number(holding.income.coupon_rate)}%`} · ${holding.income?.annual_paise == null ? '—' : formatCost(holding.income.annual_paise)}` : formatCost(holding.cost_paise)}</span>
               </li>)}
             </ul> : <div className="table-wrap"><table aria-label={t(name)}>
-            <thead><tr><th scope="col">{t('Instrument')}</th><th scope="col">{t('Quantity')}</th><th scope="col">{t('Purchase date')}</th><th scope="col">{t('Total paid')}</th><th scope="col">{t('Demo value')}</th></tr></thead>
+            <thead><tr><th scope="col">{t('Instrument')}</th><th scope="col">{t('Quantity')}</th><th scope="col">{t('Purchase date')}</th><th scope="col">{t('Total paid')}</th>
+              {bond ? <><th scope="col">{t('Annual coupon (%)')}</th><th scope="col">{t('Estimated annual bond interest')}</th></>
+                : <th scope="col">{t('Estimated market value')}</th>}</tr></thead>
             <tbody>{items.map(holding => <tr key={holding.id}>
               <th scope="row">
                 {instrumentName(holding)}<small>{holding.valuation?.instrument_id || holding.instrument || t('Instrument match pending')}</small>
@@ -220,7 +240,13 @@ function Holdings({ holdings, loading, editHolding, compact, actions, navigate }
               <td>{formatQuantity(holding)}</td>
               <td><time dateTime={holding.purchase_date}>{formatDate(holding.purchase_date)}</time></td>
               <td>{formatCost(holding.cost_paise)}</td>
-              <td>{holding.valuation?.value_paise != null ? formatCost(holding.valuation.value_paise) : '—'}</td>
+              {bond ? <>
+                <td>{holding.income?.coupon_rate == null ? '—' : `${number(holding.income.coupon_rate)}%`}</td>
+                <td>{holding.income?.annual_paise == null ? '—' : formatCost(holding.income.annual_paise)}</td>
+              </> : <td>{holding.valuation?.value_paise != null ? <>
+                {formatCost(holding.valuation.value_paise)}
+                <small>{t(marketSource[holding.valuation.source] || 'Simulated mark')} · {formatDate(holding.valuation.date)}</small>
+              </> : '—'}</td>}
             </tr>)}</tbody>
           </table></div>}
         </section>;
@@ -331,10 +357,12 @@ function PurchaseForm({ config, draft, preview, change, selectInstrument, prepar
   const category = draft.category;
   const commodity = category === 'commodity';
   const activeInstrument = config.purchase_instruments.find(item => item.id === draft.instrument);
+  const physical = commodity && activeInstrument?.commodity_type !== 'etf';
+  const fractional = physical || category === 'mutual_fund';
   const types = [...new Set(config.purchase_instruments.map(item => item.category))];
   const instruments = config.purchase_instruments.filter(item => item.category === category);
   const quantityLabel = {
-    government_bond: 'Bonds', corporate_bond: 'Bonds', equity: 'Shares',
+    government_bond: 'Bonds', corporate_bond: 'Bonds', equity: 'Shares', mutual_fund: 'Fund units',
   }[category] || 'Quantity';
   const priceUnit = t(draft.quantity_unit || {
     government_bond: 'bond', corporate_bond: 'bond', equity: 'share',
@@ -350,15 +378,15 @@ function PurchaseForm({ config, draft, preview, change, selectInstrument, prepar
         </select>
       </label>
       {category && <InstrumentPicker key={category} instruments={instruments} selected={activeInstrument} selectInstrument={selectInstrument} />}
-      {commodity && activeInstrument && <label>{t('Quantity unit')}
+      {physical && activeInstrument && <label>{t('Quantity unit')}
           <select name="quantity_unit" value={draft.quantity_unit} onChange={change} required>
             <option value="">{t('Choose a unit')}</option>
             {activeInstrument.quantity_units.map(unit => <option key={unit} value={unit}>{t(unit)}</option>)}
           </select>
       </label>}
       <div className="fields">
-        <label>{t(quantityLabel)}<input name="units" type="number" min={commodity ? '0.000001' : '1'}
-          max="1000000" step={commodity ? '0.000001' : '1'} value={draft.units} onChange={change} required /></label>
+        <label>{t(quantityLabel)}<input name="units" type="number" min={fractional ? '0.000001' : '1'}
+          max="1000000" step={fractional ? '0.000001' : '1'} value={draft.units} onChange={change} required /></label>
         <label>{t('Purchase date')}<input name="purchase_date" type="date" value={draft.purchase_date} onChange={change} required /></label>
       </div>
       <p className="muted" id="price-help">{t('Enter the total paid or the actual price paid per {unit}.', { unit: priceUnit })}</p>
@@ -452,7 +480,8 @@ function ManualPurchaseDialog({ onDismiss, busy, preview, error, form }) {
 function PurchaseDialog({
   open, listeningOnly, voiceMode, onDismiss, busy, preview, messages, showTranscript, setShowTranscript,
   error, voice, voiceAvailable, form, purchaseOpen, purchaseMinimized, togglePurchase, intent, partial,
-  awaitingReply, report, reportMinimized, toggleReport, notice,
+  awaitingReply, report, reportMinimized, toggleReport, notice, workflow, workflowPanel, voiceNotice, onMinimizeWorkflow,
+  restoreWorkflow,
 }) {
   const locale = useLocale();
   const { t, language } = locale;
@@ -475,47 +504,67 @@ function PurchaseDialog({
     if (open && chat.current) chat.current.scrollTop = chat.current.scrollHeight;
   }, [open, messages, showTranscript, preview, partial, awaitingReply, report, notice]);
 
-  const dialogClass = ['purchase-dialog', voiceMode && 'voice-mode', listeningOnly && 'voice-listening'].filter(Boolean).join(' ');
-  return <dialog ref={dialog} className={dialogClass} aria-labelledby="purchase-title" onCancel={event => {
+  const dialogClass = ['purchase-dialog', voiceMode && 'voice-mode', listeningOnly && 'voice-listening',
+    workflow && !voiceMode && 'workflow-dialog'].filter(Boolean).join(' ');
+  const hasEntry = workflow?.fields ? !workflow.minimized : Boolean(purchaseOpen && !workflow && !purchaseMinimized);
+  const hasReport = Boolean(report && !reportMinimized);
+  const hasPanels = !listeningOnly && (purchaseOpen || workflow || report);
+  return <dialog ref={dialog} className={`${dialogClass}${voiceMode && hasPanels ? ' voice-expanded' : ''}`} aria-labelledby="purchase-title" onCancel={event => {
     event.preventDefault();
     if (!busy) onDismiss();
   }}>
     <div className="dialog-header" hidden={listeningOnly}>
-      <div><span className="brand-icon"><Icon name="logo" size={19} /></span><h2 id="purchase-title" ref={title} tabIndex={-1}>{t(preview ? 'Confirm purchase' : intent === 'purchase' ? 'Add a purchase' : 'FinVoice chat')}</h2></div>
-      <button className="icon-button" type="button" aria-label={t('Close purchase')} disabled={busy} onClick={onDismiss}><Icon name="close" /></button>
+      <div><span className="brand-icon"><Icon name="logo" size={19} /></span><h2 id="purchase-title" ref={title} tabIndex={-1}>{t(workflow ? workflowTitles[workflow.kind] : preview ? 'Confirm purchase' : intent === 'purchase' ? 'Add a purchase' : 'FinVoice chat')}</h2></div>
+      <button className="icon-button" type="button" aria-label={t(workflow ? 'Close' : 'Close purchase')} disabled={busy} onClick={onDismiss}><Icon name="close" /></button>
     </div>
     <div className="voice-dialog-body">
-      <section className="purchase-chat voice-conversation" aria-label={t('FinVoice chat')} hidden={listeningOnly}>
+      <section className="purchase-chat voice-conversation" aria-label={t('FinVoice chat')} hidden={listeningOnly || Boolean(workflow && !voiceMode)}>
         <div className={preview ? 'chat-messages has-preview' : 'chat-messages'} ref={chat} aria-live="polite">
           {!visibleMessages.length && !preview && !awaitingReply && !partial.input && !partial.reply && <p className="chat-message">{t(voiceAvailable
             ? 'Ask about your portfolio or markets, or tell me what you bought.' : 'Enter your purchase details, then review them before saving.')}</p>}
-          {visibleMessages.map(({ input, reply, inputLanguage }, index) => <React.Fragment key={index}>
+          {visibleMessages.map(({ input, reply, inputLanguage, replyLanguage }, index) => <React.Fragment key={index}>
               {input && <p className="chat-message voice-user"><strong>{t('You')}</strong> <span lang={inputLanguage}>{input}</span></p>}
-              {reply && <p className="chat-message"><strong>FinVoice</strong> {reply}</p>}
+              {reply && <p className="chat-message"><strong>FinVoice</strong> <span lang={replyLanguage}>{reply}</span></p>}
             </React.Fragment>)}
           {showTranscript && partial.input && <p className="chat-message voice-user" aria-live="off"><strong>{t('You')}</strong> <span lang={partial.input_language}>{partial.input}</span></p>}
           {awaitingReply && <p className="chat-message voice-loading" role="status">
             <span className="voice-loading-dots" aria-hidden="true"><i /><i /><i /></span>{t('Checking your request…')}
           </p>}
-          {showTranscript && partial.reply && <p className="chat-message" aria-live="off"><strong>FinVoice</strong> {partial.reply}</p>}
+          {showTranscript && partial.reply && <p className="chat-message" aria-live="off">
+            <strong>FinVoice</strong> <span lang={partial.reply_language}>{partial.reply}</span>
+          </p>}
           {notice && <p className="chat-message" role="status">{notice}</p>}
-          {preview && <PurchaseReview preview={preview} />}
+          {voiceNotice && <p className="chat-message" role="status">{voiceNotice}</p>}
         </div>
         {voiceAvailable && messages.length > 0 && <div className="voice-transcript-control" lang={language}>
           <button className="secondary" type="button" onClick={() => setShowTranscript(!showTranscript)}>
             {t(showTranscript ? 'Hide transcript' : 'Show transcript')}
           </button>
+          {restoreWorkflow && <button className="secondary" type="button" onClick={restoreWorkflow}>{t('Resume draft')}</button>}
         </div>}
         {busy && <p className="muted" role="status">{t('Working…')}</p>}
       </section>
-      {purchaseOpen && <section className="voice-purchase-sheet" aria-label={t('Purchase details')}>
+      {hasPanels && <div className="voice-panels" data-split={Boolean(hasEntry && hasReport)}>
+      {purchaseOpen && !workflow && <section className="voice-purchase-sheet" data-collapsed={purchaseMinimized}
+        aria-label={t('Purchase details')}>
         <div className="voice-sheet-header">
           <button type="button" className="secondary" aria-expanded={!purchaseMinimized}
             aria-controls="voice-purchase-form" onClick={togglePurchase}>{t(purchaseMinimized ? 'Restore purchase form' : 'Minimize purchase form')}</button>
         </div>
-        <div id="voice-purchase-form" hidden={purchaseMinimized}>{form}</div>
+        <div id="voice-purchase-form" hidden={purchaseMinimized}>
+          {preview && <PurchaseReview preview={preview} />}
+          {form}
+        </div>
       </section>}
-      {!listeningOnly && report && <section className="voice-purchase-sheet voice-result-sheet" aria-label={t('Analysis details')}>
+      {workflow && <section className="voice-purchase-sheet voice-result-sheet" data-collapsed={Boolean(workflow.minimized && voiceMode)}
+        aria-label={t(workflowTitles[workflow.kind])}>
+        {voiceMode && <div className="voice-sheet-header">
+          <button className="secondary" type="button" aria-expanded={!workflow.minimized}
+            aria-controls="voice-workspace" onClick={onMinimizeWorkflow}>{t(workflow.minimized ? 'Show details' : 'Minimize details')}</button>
+        </div>}
+        <div id="voice-workspace" hidden={workflow.minimized && voiceMode}>{workflowPanel}</div>
+      </section>}
+      {report && (voiceMode || !workflow) && <section className="voice-purchase-sheet voice-result-sheet" data-collapsed={reportMinimized} aria-label={t('Analysis details')}>
         <div className="voice-sheet-header voice-result-header">
           <strong>{t('Analysis details')}</strong>
           <button type="button" className="secondary" aria-expanded={!reportMinimized} aria-controls="voice-analysis-result"
@@ -523,19 +572,34 @@ function PurchaseDialog({
         </div>
         <div id="voice-analysis-result" hidden={reportMinimized}><AnalysisCard report={report} locale={locale} /></div>
       </section>}
+      </div>}
       {error && <p className="error dialog-error" role="alert">{error}</p>}
-      <div className="voice-toolbar">{voice}</div>
+      {(!workflow || voiceMode) && <div className="voice-toolbar">{voice}</div>}
     </div>
   </dialog>;
 }
 
 function HoldingDetailsDialog({ config, holding, token, dismiss, onSave }) {
-  const { t, language, errorText, instrumentName } = useLocale();
+  const { t, language, errorText, instrumentName, formatCost, formatUnitCost, formatDate, number } = useLocale();
   const dialog = useRef(null);
   const [changes, setChanges] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState(false);
   useEffect(() => { dialog.current.showModal(); }, []);
+  useEffect(() => {
+    if (holding.income) return;
+    let active = true;
+    api(`holdings/${holding.id}/history`, token, undefined, 'GET').then(points => {
+      if (active) setHistory(points);
+    }).catch(() => { if (active) setHistoryError(true); });
+    return () => { active = false; };
+  }, [token, holding.id, holding.income]);
+
+  const value = holding.valuation;
+  const income = holding.income;
+  const money = amount => amount == null ? '—' : formatCost(amount);
 
   function change(event) {
     const { name, value } = event.target;
@@ -567,6 +631,27 @@ function HoldingDetailsDialog({ config, holding, token, dismiss, onSave }) {
       </button>
     </div>
     <form className="holding-details-form" onSubmit={save}>
+      {!income && value?.value_paise != null && <dl className="workflow-metrics">
+        <div><dt>{t('Estimated market value')}</dt><dd>{formatCost(value.value_paise)}</dd></div>
+        <div><dt>{t('Estimated price P&L')}</dt><dd>{formatCost(value.gain_paise)}</dd></div>
+        {value.nav && <div><dt>{t('NAV per unit')}</dt><dd>{formatUnitCost(value.nav)}</dd></div>}
+        <div><dt>{t(marketSource[value.source] || 'Simulated mark')}</dt><dd>{formatDate(value.date)}</dd></div>
+      </dl>}
+      {history?.length > 1 && <AnalysisTrend points={history} formatDate={formatDate} caption={t('Position value history')} />}
+      {historyError && <p className="muted">{t('Couldn’t load market data.')}</p>}
+      {income && <section className="bond-income">
+        <h3>{t('Bond income')}</h3>
+        <dl className="workflow-metrics">
+          <div><dt>{t('Annual coupon (%)')}</dt><dd>{income.coupon_rate == null ? '—' : `${number(income.coupon_rate)}%`}</dd></div>
+          <div><dt>{t('Estimated annual bond interest')}</dt><dd>{money(income.annual_paise)}</dd></div>
+          <div><dt>{t('Confirmed coupons received')}</dt><dd>{money(income.received_paise)}</dd></div>
+          <div><dt>{t('Estimated accrued interest')}</dt><dd>{money(income.accrued_paise)}</dd></div>
+          <div><dt>{t('Scheduled coupons to date')}</dt><dd>{money(income.scheduled_paise)}</dd></div>
+          <div><dt>{t('Next coupon')}</dt><dd>{income.next_date ? `${formatDate(income.next_date)} · ${money(income.next_paise)}` : '—'}</dd></div>
+          <div><dt>{t('Expected remaining coupons')}</dt><dd>{money(income.remaining_paise)}</dd></div>
+        </dl>
+        {!income.schedule_available && <p className="muted">{t('Add the exact maturity date, payment frequency and face value to estimate the coupon schedule.')}</p>}
+      </section>}
       <p className="muted">{t(config.identifier_help[holding.category])}</p>
       {holding.display_unavailable && <p className="muted">{t('Some text is shown in its saved language.')}</p>}
       {!config.voice && language !== english && <p className="muted">{t('Enter custom names and text in English in local mode.')}</p>}
@@ -580,6 +665,31 @@ function HoldingDetailsDialog({ config, holding, token, dismiss, onSave }) {
       </div>
     </form>
   </dialog>;
+}
+
+function MarketBriefingPanel({ request, locale }) {
+  const { t, errorText } = locale;
+  const [briefing, setBriefing] = useState(null);
+  const [error, setError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    request('market/briefing').then(result => { if (active) setBriefing(result); })
+      .catch(failure => { if (active) setError(failure.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [request, refresh]);
+  return <section className="panel briefing-panel">
+    {briefing && <MarketBriefing report={briefing} locale={locale} />}
+    {loading && <p className="muted" role="status">{t('Preparing market briefing…')}</p>}
+    {error && <p className="error" role="alert">{errorText(error)}</p>}
+    <button className="secondary" type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)}>
+      {t('Refresh briefing')}
+    </button>
+  </section>;
 }
 
 function Workspace({ config, token, page, navigate }) {
@@ -608,6 +718,13 @@ function Workspace({ config, token, page, navigate }) {
   const [intent, setIntent] = useState('');
   const [purchaseOpen, setPurchaseOpen] = useState(false);
   const [purchaseMinimized, setPurchaseMinimized] = useState(false);
+  const [workflow, setWorkflow] = useState(null);
+  const [workflowRevision, setWorkflowRevision] = useState(0);
+  const [holdingsRevision, setHoldingsRevision] = useState(0);
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const workflowDraft = useRef(null);
+  const workflowRequest = useRef(0);
+  const workflowContext = useRef({});
   const draftRef = useRef(emptyDraft);
   const voiceSession = useRef(null);
   const confirming = useRef(false);
@@ -616,27 +733,107 @@ function Workspace({ config, token, page, navigate }) {
   const dialogWaveform = useRef(null);
   const micSamples = useRef(Array(11).fill(0));
   const getMarket = useCallback((instrument = '') => api(`market${instrument ? `/${encodeURIComponent(instrument)}` : ''}`, token), [token]);
+  const request = useCallback((path, body, method) => api(path, token, body, method, language), [token, language]);
+  const marketStamp = market?.metadata.refresh?.checked_at;
+  const workspaceData = useWorkspaceData(request, page, holdings, workflowRevision);
+  workflowContext.current = workspaceData;
+
+  function openWorkflow(next) {
+    workflowRequest.current += 1;
+    if (next.fields) workflowDraft.current = next;
+    setWorkflow(next);
+    setVoiceNotice('');
+    setOpen(true);
+  }
+
+  function closeWorkflow() {
+    workflowRequest.current += 1;
+    if (workflow?.fields) workflowDraft.current = null;
+    setWorkflow(null);
+    if (!voiceSession.current) setOpen(false);
+  }
+
+  async function manualReview() {
+    openWorkflow({ kind: 'portfolio_review', loading: true });
+    const revision = workflowRequest.current;
+    try {
+      const result = await request('portfolio-review');
+      if (revision === workflowRequest.current) setWorkflow({ kind: 'portfolio_review', report: result });
+    } catch (failure) {
+      if (revision === workflowRequest.current) setWorkflow({ kind: 'portfolio_review', report: { error: failure.message } });
+    }
+  }
+
+  function changeWorkflowField(field, value) {
+    if (!workflowDraft.current) return;
+    const next = { ...workflowDraft.current, fields: { ...workflowDraft.current.fields, [field]: value } };
+    openWorkflow(next);
+    voiceSession.current?.updateDraft(draftRef.current);
+  }
+
+  function onWorkflowSaved(task) {
+    setWorkflowRevision(previous => previous + 1);
+    const isCurrent = workflowDraft.current?.fields === task.fields;
+    if (isCurrent) workflowDraft.current = null;
+    if (isCurrent) {
+      setWorkflow(null);
+      if (!voiceSession.current) setOpen(false);
+      setVoiceNotice(t('Changes saved.'));
+    }
+  }
+
+  function onTradeSaved(trade, fields) {
+    if (workflowDraft.current?.fields === fields) workflowDraft.current = null;
+    setHoldingsRevision(previous => previous + 1);
+    setWorkflowRevision(previous => previous + 1);
+    voiceSession.current?.notifyTrade(trade.id);
+  }
+
+  async function acknowledge(key) {
+    try {
+      await request(`plan/alerts/${key}/read`, {}, 'POST');
+      setWorkflowRevision(previous => previous + 1);
+    } catch (failure) {
+      setError(failure.message);
+    }
+  }
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    setHoldings([]);
     setHoldingsError('');
     api('holdings', token, undefined, 'GET', language).then(items => {
-      if (active) setHoldings(previous => [...previous, ...items.filter(item => !previous.some(saved => saved.id === item.id))]);
+      if (active) setHoldings(items);
     }).catch(failure => { if (active) setHoldingsError(failure.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [token, language]);
+  }, [token, language, marketStamp, holdingsRevision]);
 
   useEffect(() => () => voiceSession.current?.stop(), []);
 
   useEffect(() => {
     let active = true;
-    setMarketError(false);
-    getMarket().then(data => { if (active) setMarket(data); })
-      .catch(() => { if (active) setMarketError(true); });
-    return () => { active = false; };
+    async function loadMarket() {
+      try {
+        const data = await getMarket();
+        if (active) {
+          setMarket(data);
+          setMarketError(false);
+        }
+      } catch {
+        if (active) setMarketError(true);
+      }
+    }
+    loadMarket();
+    const interval = window.setInterval(() => {
+      if (!document.hidden) loadMarket();
+    }, 5 * 60_000);
+    window.addEventListener('focus', loadMarket);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', loadMarket);
+    };
   }, [getMarket]);
 
   function drawMicLevel(level) {
@@ -666,10 +863,10 @@ function Workspace({ config, token, page, navigate }) {
     currentIntent.current = next;
     setIntent(next);
     if (next === 'purchase') {
+      workflowRequest.current += 1;
+      setWorkflow(null);
       setPurchaseOpen(true);
       setPurchaseMinimized(false);
-    } else if (next) {
-      setPurchaseMinimized(true);
     }
   }
 
@@ -694,7 +891,7 @@ function Workspace({ config, token, page, navigate }) {
     if (name === 'category' || name === 'instrument') {
       if (name === 'category') updated.instrument = '';
       const item = config.purchase_instruments.find(instrument => instrument.id === updated.instrument);
-      updated.commodity_type = item?.category === 'commodity' ? 'physical' : '';
+      updated.commodity_type = item?.category === 'commodity' ? item.commodity_type || 'physical' : '';
       updated.quantity_unit = item?.quantity_unit ?? '';
       for (const field of Object.keys(config.detail_schema)) {
         if (!config.common_details.includes(field)) delete updated[field];
@@ -711,10 +908,10 @@ function Workspace({ config, token, page, navigate }) {
     setStatus(null);
     setVoiceState('connecting');
 
-    let inputLanguage = language;
-    let pendingReport = null;
+    let latestReportId = 0;
+    let pendingWorkflow = null;
     voiceSession.current = startVoiceSession({
-      token, language, draft: draftRef.current, show_transcript: showTranscript,
+      token, draft: draftRef.current, show_transcript: showTranscript,
     }, event => {
       switch (event.type) {
         case 'ready':
@@ -725,15 +922,14 @@ function Workspace({ config, token, page, navigate }) {
           setVoiceState('speaking');
           break;
         case 'interrupted':
-          pendingReport = null;
+          pendingWorkflow = null;
           setAwaitingReply(false);
           setVoiceState('listening');
           setPartial({});
           break;
         case 'utterance':
-          pendingReport = null;
+          pendingWorkflow = null;
           setOpen(true);
-          setReport(null);
           if (event.input) setPartial(event);
           setAwaitingReply(true);
           setVoiceState('checking');
@@ -742,14 +938,20 @@ function Workspace({ config, token, page, navigate }) {
           if (event.intent !== 'purchase' || !confirming.current) changeIntent(event.intent);
           break;
         case 'analysis':
-          if (event.news.status !== 'loading') pendingReport = event;
+          if (event.id < latestReportId) break;
+          if (event.id > latestReportId) {
+            latestReportId = event.id;
+            setOpen(true);
+            setReportMinimized(false);
+          }
+          setReport(event);
+          break;
+        case 'workspace':
+          pendingWorkflow = { event, revision: workflowRequest.current };
           break;
         case 'partial':
           if (event.reply) setAwaitingReply(false);
           setPartial(event);
-          break;
-        case 'language':
-          inputLanguage = event.language;
           break;
         case 'fields': {
           if (confirming.current) break;
@@ -767,15 +969,34 @@ function Workspace({ config, token, page, navigate }) {
           setAwaitingReply(false);
           setVoiceState('listening');
           setPartial({});
-          if (pendingReport) {
-            setReport(pendingReport);
-            setReportMinimized(false);
-            pendingReport = null;
+          if (pendingWorkflow?.revision === workflowRequest.current) {
+            const { workflow: kind, report: data, fields } = pendingWorkflow.event;
+            changeIntent(kind);
+            if (kind === 'discard') {
+              workflowDraft.current = null;
+              setWorkflow(null);
+            } else if (data) {
+              openWorkflow({ kind, report: data });
+            } else if (fields) {
+              const context = workflowContext.current;
+              const scope = fields.scope || workflowDraft.current?.fields.scope || 'recorded';
+              const previous = workflowDraft.current?.kind === kind
+                && (kind !== 'target' || workflowDraft.current.fields.scope === scope)
+                ? workflowDraft.current
+                : kind === 'trade' ? { kind, fields: tradeFields() }
+                  : emptyTask(kind, kind === 'target' ? context.reports?.[scope]?.target
+                  : kind === 'profile' ? context.plan?.profile : null, scope);
+              const changedTradeInstrument = kind === 'trade' && fields.instrument && fields.instrument !== previous.fields.instrument;
+              const reset = changedTradeInstrument ? { category: '', quantity_unit: '', face_value: '' } : {};
+              openWorkflow({ ...previous, fields: { ...previous.fields, ...reset, ...fields } });
+            }
+            setPurchaseMinimized(true);
           }
+          pendingWorkflow = null;
           if (event.input || event.reply) {
             setOpen(true);
             const message = {
-              input: event.input, reply: event.reply, inputLanguage: event.input_language || inputLanguage,
+              input: event.input, reply: event.reply, inputLanguage: event.input_language, replyLanguage: event.reply_language,
             };
             setMessages(previous => [...previous, message]);
           }
@@ -824,6 +1045,10 @@ function Workspace({ config, token, page, navigate }) {
     setReportMinimized(false);
     setPurchaseOpen(false);
     setPurchaseMinimized(false);
+    workflowRequest.current += 1;
+    setWorkflow(null);
+    workflowDraft.current = null;
+    setVoiceNotice('');
     changeIntent('');
     setError('');
   }
@@ -834,7 +1059,7 @@ function Workspace({ config, token, page, navigate }) {
       ...emptyDraft,
       category: instrument.category,
       instrument: instrument.id,
-      commodity_type: commodity ? 'physical' : '',
+      commodity_type: commodity ? instrument.commodity_type || 'physical' : '',
       quantity_unit: commodity ? instrument.quantity_unit : '',
     });
     openManual();
@@ -848,7 +1073,8 @@ function Workspace({ config, token, page, navigate }) {
     setError('');
     try {
       const saved = await api(`drafts/${preview.id}/confirm`, token, {}, 'POST', language);
-      setHoldings(previous => [saved, ...previous.filter(holding => holding.id !== saved.id)]);
+      setHoldings(previous => [saved, ...previous.filter(holding => holding.id !== saved.id)].filter(holding => !holding.closed));
+      setHoldingsRevision(previous => previous + 1);
       if (voiceSession.current) {
         replaceDraft(emptyDraft, true);
         setPreview(null);
@@ -872,6 +1098,10 @@ function Workspace({ config, token, page, navigate }) {
   const notice = statusHolding && t(status.key, { name: instrumentName(statusHolding) });
   const overview = page === '/';
   const holdingsPage = page === '/holdings';
+  const planPage = page === '/plan';
+  const tradePage = page === '/trade';
+  const draftAlert = workspaceData.reports?.recorded;
+  const topAlert = [...(draftAlert?.alerts ?? [])].sort((left, right) => Math.abs(right.drift_bps) - Math.abs(left.drift_bps))[0];
   const sectionMic = label => <button type="button" className="section-mic secondary" aria-label={t(label)}
     disabled={!config.voice || busy || Boolean(voiceState)} onClick={beginVoice}>
     <Icon name="mic" size={16} />{t('Ask FinVoice')}
@@ -879,6 +1109,24 @@ function Workspace({ config, token, page, navigate }) {
   const manualButton = <button type="button" className="manual-button" disabled={busy || Boolean(voiceState)} onClick={openManual}>
     <Icon name="plus" size={16} />{t('Enter manually')}
   </button>;
+  const reviewButton = <button type="button" className="secondary" onClick={manualReview}>{t('Review portfolio')}</button>;
+  const tradeCatalogue = config.purchase_instruments.filter(item => item.category !== 'mutual_fund');
+  const renderTradeForm = props => <TradeForm catalogue={tradeCatalogue} holdings={holdings} locale={locale}
+    request={request} onSaved={onTradeSaved} {...props} />;
+  const workflowPanel = workflow?.kind === 'trade' && workflow.fields ? renderTradeForm({
+    draft: workflow.fields, onChange: fields => openWorkflow({ ...workflow, fields }), onCancel: closeWorkflow,
+  }) : workflow?.fields ? <WorkflowForm key={workflow.kind} task={workflow} locale={locale}
+    request={request} change={changeWorkflowField} onSaved={onWorkflowSaved} onCancel={closeWorkflow}
+    investmentOptions={workspaceData.plan?.instruments} />
+    : workflow?.loading ? <p className="workflow-form muted" role="status">{t('Working…')}</p>
+      : workflow?.report && <WorkspaceReport workflow={workflow.kind} report={workflow.report} locale={locale}
+        actions={workflow.kind === 'portfolio_review' && <div className="section-actions">
+          {workflow.report.snapshot?.holdings === 0 && !voiceState && <button type="button" onClick={() => {
+            closeWorkflow();
+            openManual();
+          }}>{t('Record purchase')}</button>}
+          <button type="button" className="secondary" onClick={closeWorkflow}>{t('Done')}</button>
+        </div>} />;
   const purchaseForm = <PurchaseForm config={config} draft={draft} preview={preview} manual={manualOpen}
     change={event => changePurchaseField(event.target.name, event.target.value)}
     selectInstrument={value => changePurchaseField('instrument', value)} prepare={prepare} confirm={confirm} disabled={busy} />;
@@ -887,7 +1135,13 @@ function Workspace({ config, token, page, navigate }) {
     <div className="page-heading"><h1>{t(overview ? 'Your portfolio' : pages[page])}</h1>
       {overview && <p>{t('Track your holdings and record new purchases.')}</p>}</div>
     {overview && <div className="overview">
-      <PortfolioSummary holdings={holdings} loading={loading} />
+      <PortfolioSummary holdings={holdings} loading={loading}>
+        <div className="section-actions">{reviewButton}
+          <PageLink href="/plan" navigate={navigate} className="section-link">{t('View plan')}</PageLink>
+        </div>
+        {topAlert && <p className="muted">{t(buckets[topAlert.bucket])} · {t('Outside target band')}</p>}
+        {draftAlert?.target && draftAlert.status !== 'ready' && <p className="muted">{t('Open Plan to check valuation coverage.')}</p>}
+      </PortfolioSummary>
       <section className="voice-panel" aria-labelledby="voice-title">
         <h2 id="voice-title">{t('FinVoice chat')}</h2>
         {config.voice && <p>{t('Ask about your portfolio or markets, or tell me what you bought.')}</p>}
@@ -899,16 +1153,36 @@ function Workspace({ config, token, page, navigate }) {
     {(overview || holdingsPage) && holdingsError && <p className="error" role="alert">{t('Couldn’t load holdings.')} {errorText(holdingsError)}</p>}
     {!open && !manualOpen && notice && <p className="success" role="status"><Icon name="check" size={18} />{notice}</p>}
     {(overview || holdingsPage) && holdings.some(holding => holding.display_unavailable) && <p className="muted">{t('Some text is shown in its saved language.')}</p>}
-    <div className={overview ? 'dashboard-columns' : 'page-content'}>
+    {planPage && sectionMic('Ask about your plan')}
+    {planPage && (workspaceData.plan
+      ? <PlanWorkspace plan={workspaceData.plan} reports={workspaceData.reports} locale={locale} open={openWorkflow} acknowledge={acknowledge} />
+      : <p role={workspaceData.planError ? 'alert' : 'status'}>{workspaceData.planError || t('Working…')}</p>)}
+    {planPage && workspaceData.reportsError && <p className="error" role="alert">{workspaceData.reportsError}</p>}
+    {tradePage && <div className="trade-page">
+      <section className="panel workflow-panel trade-ticket">
+        <div className="workflow-heading"><h2>{t('Trade ticket')}</h2>{sectionMic('Ask about trades')}</div>
+        <p className="muted">{t('Record a completed buy or sell in your portfolio.')}</p>
+        {renderTradeForm()}
+      </section>
+      <section className="panel workflow-panel">
+        <div className="workflow-heading"><h2>{t('Trade history')}</h2>
+          <PageLink href="/holdings" className="section-link" navigate={navigate}>{t('View holdings')}</PageLink></div>
+        {workspaceData.trade ? <TradeHistory trades={workspaceData.trade} locale={locale} />
+          : <p role={workspaceData.tradeError ? 'alert' : 'status'}>{workspaceData.tradeError || t('Working…')}</p>}
+      </section>
+    </div>}
+    {page === '/market-analysis' && <MarketBriefingPanel request={request} locale={locale} />}
+    {(overview || holdingsPage || page === '/market-analysis') && <div className={overview ? 'dashboard-columns' : 'page-content'}>
       {(overview || holdingsPage) && <Holdings holdings={holdings} loading={loading} editHolding={setEditingHolding}
-        compact={overview} navigate={navigate} actions={holdingsPage && <>{sectionMic('Ask about holdings')}{manualButton}</>} />}
+        compact={overview} navigate={navigate} actions={holdingsPage && <>{reviewButton}{sectionMic('Ask about holdings')}{manualButton}</>} />}
       {!holdingsPage && (market ? <MarketPanel catalogue={market} getMarket={getMarket} onRecord={recordMarketPurchase}
         assetTypes={config.asset_types} locale={locale} action={!overview && sectionMic('Ask about markets')}
+        onTrade={!overview ? instrument => openWorkflow({ kind: 'trade', fields: { ...tradeFields(), instrument: instrument.id } }) : null}
         pageLink={overview && <PageLink className="section-link" href="/market-analysis" navigate={navigate}>{t('Open market analysis')} <Icon name="arrow" size={15} /></PageLink>} />
         : <section className="panel market-panel" aria-label={t('Demo market data')}>
           <p role={marketError ? 'alert' : 'status'}>{t(marketError ? 'Couldn’t load market data.' : 'Loading market data…')}</p>
         </section>)}
-    </div>
+    </div>}
     {editingHolding && <HoldingDetailsDialog config={config} holding={editingHolding} token={token}
       dismiss={() => setEditingHolding(null)} onSave={saved => {
         setHoldings(previous => previous.map(holding => holding.id === saved.id ? saved : holding));
@@ -920,6 +1194,10 @@ function Workspace({ config, token, page, navigate }) {
       onDismiss={dismiss} busy={busy} preview={preview}
       messages={messages} partial={partial} intent={intent} purchaseOpen={purchaseOpen} purchaseMinimized={purchaseMinimized}
       awaitingReply={awaitingReply} report={report} reportMinimized={reportMinimized} toggleReport={() => setReportMinimized(value => !value)} notice={notice}
+      workflow={workflow} workflowPanel={workflowPanel} voiceNotice={voiceNotice}
+      restoreWorkflow={voiceState && workflowDraft.current && !workflow?.fields
+        ? () => openWorkflow(workflowDraft.current) : null}
+      onMinimizeWorkflow={() => setWorkflow(value => ({ ...value, minimized: !value.minimized }))}
       togglePurchase={() => setPurchaseMinimized(value => !value)}
       showTranscript={showTranscript}
       setShowTranscript={setShowTranscript} error={errorText(error)}
@@ -968,7 +1246,7 @@ function App() {
           current={path === page}>{t(label)}</PageLink>)}
       </nav>
       <div className="header-actions">
-        <select aria-label={t('App language')} value={language} onChange={event => setLanguage(event.target.value)}>
+        <select aria-label={t('Website language')} value={language} onChange={event => setLanguage(event.target.value)}>
           {Object.entries(languages).map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
         </select>
         {token && <button className="secondary" onClick={() => setToken('')}>{t('Sign out')}</button>}

@@ -1,21 +1,35 @@
 # FinVoice · Portfolio
 
-FinVoice records purchases from the 95-instrument demo catalogue. Use the purchase form to search by name, symbol or ISIN, then select the instrument. Commodity entry supports physical holdings in compatible units. Previously saved holdings, including mutual funds and custom assets, remain available in **Holdings**. Enter the total paid or supply a price per unit and let the server calculate the total. The server validates every purchase and saves it only after confirmation.
+FinVoice records purchases from the demo catalogue. Use the purchase form to search by name, symbol or ISIN, then select the instrument. Commodity entry supports physical holdings in compatible units. The three Direct Growth mutual fund schemes accept fractional units. Previously saved holdings remain available in **Holdings**. Enter the total paid or supply a price per unit and let the server calculate the total. The server validates every purchase and saves it after confirmation.
 
-Choose English, Hindi, Tamil, Kannada, or Marathi in the header. FinVoice remembers the choice in the browser and uses it for the interface, portfolio display, and voice replies. Tap the mic to ask for a portfolio update, an explanation of recent portfolio moves, or a brief on Indian markets. You can also describe a past purchase to open the purchase form inside the same conversation. Minimize the form to return to the transcript. The mic stays on while you edit, review, and confirm a purchase. You can continue the conversation after saving, or tap **Turn mic off** when you are done. The ADK review agent checks catalogue bond purchases in cloud mode.
+Choose English, Hindi, Tamil, Kannada, or Marathi in the header to set the website language. FinVoice remembers that choice in the browser. Each mic session starts in English. If you speak another supported language, FinVoice asks whether to switch its spoken replies and transcript before answering your request. Say yes or no to continue in the chosen mic language. Tap the mic to ask about your portfolio or the markets. You can also describe a past purchase to open its form during the conversation. Minimize the form to return to the transcript, or tap **Turn mic off** when you are done. The ADK review agent checks catalogue bond purchases in cloud mode.
 
-Portfolio analysis uses the simulated price dataset and shows its valuation date and coverage. Price changes compare holdings that have prices at both start and end, so purchases during the period are excluded from the reported movement. News is retrieved with Google Search grounding and shown with citations. FinVoice uses public instrument names for the news lookup and labels the portfolio prices as simulated.
+Portfolio analysis shows the valuation dates, sources and coverage. Price changes compare holdings that have consistent price sources at both ends of the period. News is retrieved with Google Search grounding for public instrument names and shown with citations.
 
 Google Cloud mode uses Gemini 3.5 Flash to convert custom instrument names and descriptive text to English before saving and to render that text in the selected language. Instrument codes, financial amounts, and dates retain their standard stored formats. Local mode translates the interface and catalogue labels and accepts custom names and text in English.
 
+## Portfolio planning and trading
+
+- **Review portfolio** uses the versioned FinVoice demo investment policy. Findings include the valuation date, missing marks and the policy sources. Ask the mic to “Review my portfolio using the investment policy” to open the same report. The ADK deployment also supports “Review the demo portfolio” using seeded holdings. [CFA Institute portfolio planning and construction](https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/basics-of-portfolio-planning-and-construction)
+- **Plan** uses the goal deadline, chosen risk tolerance, access needs, and investor loss capacity. Each instrument has an illustrative annual rate and a lower scenario. The calculator compounds earmarked savings and end-of-period contributions before taxes and fees and keeps the zero-growth comparison available. The portfolio check flags holdings above the goal's risk filter, bonds maturing after the deadline, and positions with insufficient data. Try “Explain my personalized plan for education” with voice enabled.
+- **Trade** links to brokers for listed stocks and commodity ETFs, to RBI Retail Direct for government securities, and to bond trading information for corporate issues. Enter completed transactions and confirm to update your holdings and trade history. Physical commodities can be recorded directly. Sales consume the oldest eligible lots first. The Trade page records completed transactions. Orders execute on the external platforms.
+- **Bond holdings** show coupon rates, annual interest and, when full terms are available, accrued interest, the next payment and estimated remaining coupons. Record known payments under **Confirmed coupons received**. The plan uses recorded bond purchase costs for allocation calculations.
+
 ## Demo market data
 
-The **Demo market data** panel contains 95 reference instruments with real symbols or ISINs. Use **Record purchase** to start a purchase for the selected instrument or **Download dataset** to export the catalogue and all series as JSON. The app generates the same dataset in local and Cloud Run modes without an external market-data connection.
+The **Demo market data** panel contains 100 reference instruments. Use **Record purchase** to log a holding or **Download dataset** to export the series and provenance.
 
-- The fixed universe contains 50 Nifty 50 equities, 10 Government of India securities, 20 listed corporate bond issues, and 15 commodity benchmarks. The reference snapshot was assembled on 3 December 2026. Reference URLs are included in the export.
-- Simulated history covers 3 December 2025 through 2 December 2026. Baseline, risk-on, and risk-off scenarios cover 3 December 2026 through 2 March 2027. All series share a demo weekday calendar that excludes selected holidays. The data has no historical exchange prices or live quotes.
-- Price fields are integer paise per quoted unit. Equities and commodities include open, high, low, and close. Bonds include simulated clean prices per ₹100 of face value and annualized yields in basis points. When only a corporate bond’s maturity year is available, the pricing model uses a midyear date and annual coupons as assumptions.
-- Estimated holding values use the last eligible history mark. Corporate bonds require the face value per bond, and physical commodities require a compatible unit. Commodity marks are benchmarks. Commodity ETFs, expiry-specific futures, and mutual funds have no demo valuation. The dashboard’s estimated price P&L uses priced holdings and excludes coupon and dividend cash flows. Its allocation chart uses purchase cost.
+- The catalogue contains 50 equities, 10 Government of India securities, 20 listed corporate bond issues, 15 commodity benchmarks, two commodity ETFs and three AMFI schemes.
+- Simulated history covers 3 December 2025 through 2 December 2026. The older synthetic series scales to its first published close, and forward scenarios re-anchor to the latest matched observation on every refresh. Published closes, NAVs and completed trade entries retain their recorded values. FinVoice retains the most recent 90 downloaded observations per instrument.
+- **Market briefing** combines marked portfolio performance, official Nifty 50 daily closes, separately sourced market and holding headlines, and their citations. The page and voice share the same report. Ask for “market headlines only” for the short format. [NSE Indices historical data](https://www.niftyindices.com/reports/historical-data)
+- Price fields are integer paise per quoted unit. Equities, commodity benchmarks and commodity ETFs include open, high, low, and close. Bonds display coupon terms, with amounts and dates calculated from the available terms.
+- Price-based holding details show up to 90 dated values since purchase. Fund values use exact published NAV precision when available. Corporate bond income requires face value, and physical commodities require compatible units. The daily feeds cover listed equities, commodity ETFs and the three supported AMFI schemes. Physical commodity marks are simulated. The dashboard shows price P&L for priced assets, and its allocation chart uses purchase cost.
+
+### Daily refresh
+
+The local server checks for new NSE equity closes and AMFI NAVs daily at **11:30 p.m. IST** while it runs. If it starts later the same day, it catches up on the missed check. Set `FINVOICE_MARKET_REFRESH_TIME` to an India-local time such as `23:30`. Set `FINVOICE_MARKET_AUTO_REFRESH=0` to disable the local loop. Run a manual refresh with `.venv/bin/python -m finvoice.market_refresh`. If a source is unavailable, the app retains its last successful marks and dates. [NSE daily reports](https://www.nseindia.com/all-reports) · [AMFI NAV downloads](https://www.amfiindia.com/net-asset-value/nav-download)
+
+For Cloud Run, use the application image to run a **Cloud Run Job** with command `python` and arguments `-m,finvoice.market_refresh`. Set `FINVOICE_MODE=gcp` and `GOOGLE_CLOUD_PROJECT` on the job, and give its runtime service account access to the same Firestore database. Create a Cloud Scheduler trigger with cron `30 23 * * *`, timezone `Asia/Kolkata`, and an OAuth-authenticated POST to the job's `:run` endpoint. Grant the scheduler identity permission to invoke that job. When releasing a new image, update both the app and the job. [Schedule Cloud Run Jobs](https://docs.cloud.google.com/run/docs/execute/jobs-on-schedule)
 
 ## Hosted hackathon demo
 
@@ -36,6 +50,8 @@ npm run build
 ```
 
 Open [FinVoice locally](http://127.0.0.1:8000). For frontend changes, run `npm run dev` in a second terminal and use the Vite URL. `FINVOICE_DB` overrides the local SQLite path.
+
+Run the workspace tests with `.venv/bin/python -m unittest discover -s tests -v`. The tests use FastAPI’s test client and require `httpx`.
 
 ### Enable Gemini Live locally
 
@@ -66,4 +82,4 @@ Open [local FinVoice](http://127.0.0.1:8000), select the mic, and grant micropho
 
 Deploy the updated bond-review agent before deploying this version to Cloud Run. The agent and API must use the same instrument catalogue. For authenticated cloud testing outside the container, install `requirements-gcp.txt`, set the variables above, and configure Application Default Credentials. Use a secure origin such as localhost or HTTPS for microphone access.
 
-The broker sandbox is a later feature. This flow logs purchases the investor has already made.
+The paper account uses the local simulator in both modes. Broker sandbox connectivity is a separate extension.

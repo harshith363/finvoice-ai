@@ -27,7 +27,9 @@ PROVENANCE = {
         "rbi_far": "https://www.rbi.org.in/SCRIPTS/BS_ViewMasDirections.aspx?id=12765",
         "nse_bonds": "https://www.nseindia.com/all-reports-debt",
         "mcx": "https://www.mcxindia.com/site-map",
+        "amfi": "https://www.amfiindia.com/net-asset-value/nav-download",
         "ncdex": "https://www.ncdex.com/nkrishi_component",
+        "nse_etfs": "https://www.nseindia.com/static/products-services/about-etfs",
     },
 }
 HOLIDAYS = frozenset("""
@@ -49,9 +51,31 @@ INSTRUMENTS = {
     item["id"]: item
     for item in json.loads(Path(__file__).with_name("market_instruments.json").read_text(encoding="utf-8"))
 }
+for symbol, isin, name, anchor in (
+    ("GOLDBEES", "INF204KB17I5", "Nippon India ETF Gold BeES", 100),
+    ("SILVERBEES", "INF204KC1402", "Nippon India Silver ETF", 120),
+):
+    INSTRUMENTS[symbol] = {
+        "id": symbol, "symbol": symbol, "name": name, "isin": isin, "category": "commodity",
+        "commodity_type": "etf", "venue": "NSE", "sector": "Bullion", "quote_unit": "per fund unit",
+        "reference": "nse_etfs", "anchor": anchor,
+    }
+for code, isin, name, sector, anchor in (
+    ("154301", "INF2KCX01020", "Choice Nifty 50 Index Fund", "Index funds", 10),
+    ("119091", "INF179KB1HP9", "HDFC Liquid Fund", "Liquid funds", 5350),
+    ("118987", "INF179K01XD8", "HDFC Corporate Bond Fund", "Bond funds", 33),
+):
+    symbol = f"AMFI-{code}"
+    INSTRUMENTS[symbol] = {
+        "id": symbol, "name": f"{name} · Direct Growth", "isin": isin, "scheme_code": code,
+        "category": "mutual_fund", "sector": sector, "quote_unit": "per fund unit",
+        "reference": "amfi", "anchor": anchor,
+    }
 
 
 def quantity_units(item):
+    if item.get("commodity_type") == "etf":
+        return []
     dimension = BENCHMARK_UNITS[item["quantity_unit"]][0]
     return [unit for unit, (kind, _) in BENCHMARK_UNITS.items() if kind == dimension]
 
@@ -90,29 +114,6 @@ def market_factors():
 FACTORS = tuple(market_factors())
 
 
-def bond_years(item, day):
-    # Listed maturity year is sufficient for demo pricing when the exact date is unavailable.
-    maturity = date.fromisoformat(item["maturity_date"]) if "maturity_date" in item else date(
-        item["maturity_year"], 7, 1,
-    )
-    return max((maturity - day).days / 365.25, 1 / 365.25)
-
-
-def bond_mark(item, day, rate_level, credit_level, noise, stress):
-    corporate = item["category"] == "corporate_bond"
-    years = bond_years(item, day)
-    frequency = item.get("coupon_frequency", 1)
-    coupon = item["coupon_rate"]
-    spread = (0.007 + max(coupon - 7.0, 0) * 0.003 + credit_level - stress * 0.003) if corporate else 0
-    annual_yield = max(0.015, 0.062 + 0.012 * (1 - math.exp(-years / 12))
-                       + rate_level + spread + noise * 0.00022 + stress * 0.002)
-    # Approximate level-coupon clean price per INR 100 of face value.
-    periodic_yield = annual_yield / frequency
-    discount = (1 + periodic_yield) ** (-years * frequency)
-    clean_price = (coupon / frequency) * (1 - discount) / periodic_yield + 100 * discount
-    return {"close_paise": round(clean_price * 100), "yield_bps": round(annual_yield * 10_000)}
-
-
 def traded_asset_mark(item, close, market_move, sector_move, rng, day, stance):
     commodity = item["category"] == "commodity"
     sector = item["sector"]
@@ -122,6 +123,8 @@ def traded_asset_mark(item, close, market_move, sector_move, rng, day, stance):
     sensitivity = {"Bullion": -0.30, "Base metals": 0.8, "Energy": 0.7, "Agriculture": 0.25}.get(sector, 1)
     seasonality = 0.001 * math.cos(day.timetuple().tm_yday / 365.25 * 2 * math.pi) if sector == "Agriculture" else 0
     move = 0.0002 + beta * market_move + sector_move + noise + seasonality + stance * sensitivity * 0.0018
+    if sector in {"Liquid funds", "Bond funds"}:
+        move = 0.00023 + move * (0.015 if sector == "Liquid funds" else 0.08)
     opening = close * math.exp(rng.gauss(0, 0.003))
     closing = close * math.exp(move)
     high = max(opening, closing) * (1 + abs(rng.gauss(0, 0.004)))
@@ -140,18 +143,17 @@ def price_path(item, start, end, scenario, last_close=None, stance=0):
     points = []
     for index in range(start, end):
         day = DAYS[index]
-        market_move, rate, credit, sectors = FACTORS[index]
-        if item["category"] in BOND_TYPES:
-            stress = stance * (index - start + 1) / (end - start)
-            mark = bond_mark(item, day, rate, credit, rng.gauss(0, 1), stress)
-        else:
-            close, mark = traded_asset_mark(item, close, market_move, sectors[item["sector"]], rng, day, stance)
+        market_move, _, _, sectors = FACTORS[index]
+        close, mark = traded_asset_mark(item, close, market_move, sectors[item["sector"]], rng, day, stance)
         points.append({"date": day.isoformat(), **mark})
     return points
 
 
 def build_series(item):
     history = price_path(item, 0, HISTORY_COUNT, False)
+    if item["category"] == "mutual_fund":
+        for mark in history:
+            mark["nav"] = format(Decimal(mark["close_paise"]) / 100, ".2f")
     last_close = history[-1]["close_paise"] / 100
     return {
         "history": history,
@@ -162,7 +164,7 @@ def build_series(item):
     }
 
 
-SERIES = {item_id: build_series(item) for item_id, item in INSTRUMENTS.items()}
+SERIES = {item_id: build_series(item) for item_id, item in INSTRUMENTS.items() if item["category"] not in BOND_TYPES}
 
 
 def name_key(value):
@@ -172,7 +174,7 @@ def name_key(value):
 def instrument_matches():
     matches = {}
     for item in INSTRUMENTS.values():
-        for key in ("id", "name", "symbol", "isin"):
+        for key in ("id", "name", "symbol", "isin", "scheme_code"):
             if item.get(key):
                 matches.setdefault((item["category"], name_key(item[key])), set()).add(item["id"])
     return {key: next(iter(ids)) for key, ids in matches.items() if len(ids) == 1}
@@ -187,7 +189,13 @@ def market_id(holding, category):
         "NSE", "NSE INDIA", "NATIONAL STOCK EXCHANGE", "NATIONAL STOCK EXCHANGE OF INDIA",
     }:
         return None
-    identifiers = (holding.get("instrument"), details.get("isin"), details.get("ticker"))
+    if category == "mutual_fund":
+        if details.get("fund_plan", "direct") != "direct" or details.get("fund_option", "growth") != "growth":
+            return None
+        symbol = holding.get("instrument")
+        identifiers = (symbol if symbol in INSTRUMENTS else None, details.get("isin"), details.get("scheme_code"))
+    else:
+        identifiers = (holding.get("instrument"), details.get("isin"), details.get("ticker"))
     keys = [value for value in identifiers if value]
     if not keys:
         keys = [holding.get("name") or ""]
@@ -199,10 +207,9 @@ def market_id(holding, category):
 
 def position_quantity(holding, item):
     quantity = Decimal(str(holding["units"]))
-    if item["category"] in BOND_TYPES:
-        face = holding.get("details", {}).get("face_value") or item.get("face_value")
-        return quantity * Decimal(str(face)) / 100 if face else None
     if item["category"] == "commodity":
+        if item.get("commodity_type") == "etf":
+            return quantity if holding.get("commodity_type") == "etf" else None
         if holding.get("commodity_type") != "physical":
             return None
         held = BENCHMARK_UNITS.get(holding.get("quantity_unit"))
@@ -213,21 +220,105 @@ def position_quantity(holding, item):
     return quantity
 
 
-def holding_valuation(holding, category, valuation_date):
+class MarketView:
+    def __init__(self, updates=None):
+        updates = updates or {}
+        self.observations = updates.get("observations", {})
+        self.refresh = updates.get("refresh", {})
+
+    def history(self, symbol):
+        if INSTRUMENTS[symbol]["category"] in BOND_TYPES:
+            return []
+        seeded = SERIES[symbol]["history"]
+        observed = self.observations.get(symbol)
+        if not observed:
+            return seeded
+        first = min(observed)
+        before = [point for point in seeded if point["date"] < first]
+        if before:
+            ratio = Decimal(observed[first]["close_paise"]) / before[-1]["close_paise"]
+            before = [scale_mark(point, ratio) for point in before]
+        return before + [observed[day] for day in sorted(observed)]
+
+    def mark(self, symbol, on_date=None):
+        candidates = self.history(symbol)
+        if not candidates:
+            return None
+        if on_date is None:
+            return candidates[-1]
+        key = on_date.isoformat()
+        index = bisect_right(candidates, key, key=lambda point: point["date"]) - 1
+        return candidates[index] if index >= 0 else None
+
+    def series(self, symbol):
+        if INSTRUMENTS[symbol]["category"] in BOND_TYPES:
+            return {"history": [], "scenarios": {}}
+        seeded = SERIES[symbol]
+        history = self.history(symbol)
+        latest = history[-1]
+        if symbol not in self.observations:
+            return seeded
+        origin = date.fromisoformat(latest["date"])
+        ratio = Decimal(latest["close_paise"]) / seeded["history"][-1]["close_paise"]
+        scenarios = {}
+        for name, path in seeded["scenarios"].items():
+            rebased = []
+            day = origin
+            for point in path:
+                day += timedelta(days=1)
+                while day.weekday() >= 5 or day.isoformat() in HOLIDAYS:
+                    day += timedelta(days=1)
+                prices = {key: round(value * ratio) for key, value in point.items() if key.endswith("_paise")}
+                rebased.append({"date": day.isoformat(), **prices})
+            scenarios[name] = rebased
+        return {"history": history, "scenarios": scenarios}
+
+    def benchmark(self):
+        points = self.observations.get("NIFTY-50", {})
+        return [{"date": day, "value_paise": points[day]["close_paise"]} for day in sorted(points)]
+
+
+def scale_mark(mark, ratio):
+    adjusted = {key: max(1, round(value * ratio)) if key.endswith("_paise") else value for key, value in mark.items()}
+    if "nav" in mark:
+        adjusted["nav"] = format(Decimal(mark["nav"]) * ratio, ".6f")
+    return adjusted
+
+
+def holding_valuation(holding, category, valuation_date, market=None):
     item_id = market_id(holding, category)
     if not item_id:
         return None
     value = {"instrument_id": item_id}
+    if category in BOND_TYPES:
+        return value
     item = INSTRUMENTS[item_id]
     quantity = position_quantity(holding, item)
-    index = bisect_right(DAYS, min(valuation_date, HISTORY_END)) - 1
-    if quantity is None or index < 0 or DAYS[index].isoformat() < holding["purchase_date"]:
+    mark = (market or MarketView()).mark(item_id, valuation_date)
+    if quantity is None or not mark or mark["date"] < holding["purchase_date"]:
         return value
-    mark = SERIES[item_id]["history"][index]
-    market_value = int((quantity * mark["close_paise"]).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    return {"instrument_id": item_id, **value_at_mark(holding, quantity, mark)}
+
+
+def value_at_mark(holding, quantity, mark):
+    unit = Decimal(mark["nav"]) * 100 if "nav" in mark else Decimal(mark["close_paise"])
+    market_value = int((quantity * unit).quantize(Decimal(1), rounding=ROUND_HALF_UP))
     return {
-        **value,
         "date": mark["date"],
+        "source": mark.get("source", "simulation"),
         "value_paise": market_value,
         "gain_paise": market_value - holding["cost_paise"],
+        **({"nav": mark["nav"]} if "nav" in mark else {}),
     }
+
+
+def holding_history(holding, category, valuation_date, market):
+    symbol = market_id(holding, category)
+    if not symbol or category in BOND_TYPES:
+        return []
+    quantity = position_quantity(holding, INSTRUMENTS[symbol])
+    if quantity is None:
+        return []
+    end = valuation_date.isoformat()
+    return [value_at_mark(holding, quantity, mark) for mark in market.history(symbol)
+            if holding["purchase_date"] <= mark["date"] <= end][-90:]

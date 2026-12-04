@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { marketSource } from './localization';
 
 const scenarioNames = {
   baseline: 'Baseline',
@@ -6,10 +7,13 @@ const scenarioNames = {
   risk_off: 'Risk-off',
 };
 
-function PriceChart({ series, scenario, formatCost, formatDate, t }) {
+function PriceChart({ series, scenario, formatCost, formatUnitCost, formatDate, t }) {
   const canvas = useRef(null);
   const history = series.history;
   const forward = series.scenarios[scenario];
+  const firstObserved = history.findIndex(point => point.source);
+  const latest = history.at(-1);
+  const displayMark = point => point.nav ? formatUnitCost(point.nav) : formatCost(point.close_paise);
 
   useEffect(() => {
     const node = canvas.current;
@@ -48,14 +52,25 @@ function PriceChart({ series, scenario, formatCost, formatDate, t }) {
         });
         ctx.stroke();
       }
-      line(history, 0, '#5525a0');
+      if (firstObserved > 0) {
+        line(history.slice(0, firstObserved), 0, '#5525a0');
+        line(history.slice(firstObserved), firstObserved, '#176253');
+        if (firstObserved === history.length - 1) {
+          ctx.fillStyle = '#176253';
+          ctx.beginPath();
+          ctx.arc(x(firstObserved), y(latest.close_paise), 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        line(history, 0, firstObserved === 0 ? '#176253' : '#5525a0');
+      }
       ctx.setLineDash([4, 3]);
       line([history.at(-1), ...forward], history.length - 1, '#8241b8');
     }
     const observer = new ResizeObserver(draw);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [history, forward]);
+  }, [history, forward, firstObserved, latest.close_paise]);
 
   return <>
     <canvas className="market-chart" ref={canvas} aria-hidden="true" />
@@ -64,15 +79,15 @@ function PriceChart({ series, scenario, formatCost, formatDate, t }) {
       <time>{formatDate(forward.at(-1).date)}</time>
     </div>
     <dl className="market-marks">
-      <div><dt>{t('First history mark')}</dt><dd>{formatCost(history[0].close_paise)}</dd></div>
-      <div><dt>{t('Last history mark')}</dt><dd>{formatCost(history.at(-1).close_paise)}</dd></div>
+      <div><dt>{t('First history mark')}</dt><dd>{displayMark(history[0])}</dd></div>
+      <div><dt>{t(marketSource[latest.source] || 'Last history mark')} · {formatDate(latest.date)}</dt><dd>{displayMark(latest)}</dd></div>
       <div><dt>{t('Final scenario mark')}</dt><dd>{formatCost(forward.at(-1).close_paise)}</dd></div>
     </dl>
   </>;
 }
 
-export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale, action, pageLink }) {
-  const { t, formatCost, formatDate, number } = locale;
+export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale, action, pageLink, onTrade }) {
+  const { t, formatCost, formatUnitCost, formatDate, number } = locale;
   const [category, setCategory] = useState('equity');
   const [selection, setSelection] = useState('RELIANCE');
   const [scenario, setScenario] = useState('baseline');
@@ -81,6 +96,8 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
   const instruments = catalogue.instruments.filter(item => item.category === category);
   const instrument = instruments.find(item => item.id === selection) || instruments[0];
   const isBond = category === 'government_bond' || category === 'corporate_bond';
+  const refresh = catalogue.metadata.refresh;
+  const checkedAt = refresh?.checked_at;
 
   useEffect(() => {
     if (isBond) return;
@@ -91,7 +108,7 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
       if (active) setResult({ id: instrument.id, error: true });
     });
     return () => { active = false; };
-  }, [getMarket, instrument.id, isBond]);
+  }, [getMarket, instrument.id, checkedAt, isBond]);
 
   const displayed = result.id === instrument.id ? result : {};
   const quoteUnit = {
@@ -118,7 +135,10 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
     <div className="market-heading">
       <div>
         <h2 id="demo-market">{t('Demo market data')}</h2>
-        <p className="muted">{t('{count} instruments · Simulated history and forward scenarios', { count: number(catalogue.instruments.length) })}</p>
+        <p className="muted">{t('{count} instruments · Simulated scenarios', { count: number(catalogue.instruments.length) })}</p>
+        {checkedAt && <p className="muted">{Object.entries(refresh.feeds).map(([source, feed]) =>
+          `${t(marketSource[source])} · ${feed.last_available ? formatDate(feed.last_available) : t('Unavailable')}`
+        ).join(' · ')}</p>}
       </div>
       <div className="section-actions">{action}
         <button type="button" className="manual-button" onClick={downloadDataset}>{t('Download dataset')}</button>
@@ -128,7 +148,7 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
     <div className={isBond ? 'market-controls market-controls--bond' : 'market-controls'}>
       <label>{t('Asset type')}
         <select value={category} onChange={event => setCategory(event.target.value)}>
-          {Object.entries(assetTypes).filter(([key]) => key !== 'mutual_fund').map(([key, name]) => (
+          {Object.entries(assetTypes).map(([key, name]) => (
             <option key={key} value={key}>{t(name)}</option>
           ))}
         </select>
@@ -150,7 +170,11 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
         <p className="muted">{[instrument.venue, instrument.symbol, instrument.isin, instrument.sector].filter(Boolean).join(' · ')}</p>
         <p className="muted">{!isBond && <>{t('INR quote unit')} · {t(quoteUnit)} · </>}<a href={catalogue.metadata.references[instrument.reference]}>{t('Instrument reference')}</a></p>
       </div>
-      <button type="button" className="manual-button" onClick={() => onRecord(instrument)}>{t('Record purchase')}</button>
+      <div className="section-actions">
+        <button type="button" className="manual-button" onClick={() => onRecord(instrument)}>{t('Record purchase')}</button>
+        {onTrade && instrument.category !== 'mutual_fund' && <button type="button" className="secondary"
+          onClick={() => onTrade(instrument)}>{t('Trade')}</button>}
+      </div>
     </div>
     {isBond ? <dl className="market-marks">
       <div><dt>{t('Annual coupon (%)')}</dt><dd>{number(instrument.coupon_rate)}%</dd></div>
@@ -158,7 +182,9 @@ export function MarketPanel({ catalogue, getMarket, onRecord, assetTypes, locale
       {instrument.coupon_frequency && <div><dt>{t('Payments per year')}</dt><dd>{number(instrument.coupon_frequency)}</dd></div>}
       <div><dt>{t(instrument.maturity_date ? 'Maturity date' : 'Maturity year')}</dt>
         <dd>{instrument.maturity_date ? formatDate(instrument.maturity_date) : String(instrument.maturity_year)}</dd></div>
-    </dl> : displayed.series ? <PriceChart series={displayed.series} scenario={scenario} {...{ formatCost, formatDate, t }} />
+      {displayed.series && <div><dt>{t('Simulated annual yield')}</dt>
+        <dd>{number(displayed.series.history.at(-1).yield_bps / 100)}%</dd></div>}
+    </dl> : displayed.series ? <PriceChart series={displayed.series} scenario={scenario} {...{ formatCost, formatUnitCost, formatDate, t }} />
       : <p className="muted" role="status">{t(displayed.error ? 'Couldn’t load market data.' : 'Loading market data…')}</p>}
     {pageLink}
   </section>;

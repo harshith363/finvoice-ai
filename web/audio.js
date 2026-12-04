@@ -137,5 +137,10 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
       pendingDraft = { type: 'draft', revision: ++draftRevision, draft };
       flushDraft();
     },
+    notifyTrade(id) {
+      if (ready && !stopped && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'trade_recorded', id }));
+      }
+    },
   };
 }
