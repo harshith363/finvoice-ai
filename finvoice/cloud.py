@@ -57,6 +57,40 @@ class VoiceDraftUpdate(BaseModel):
     type: Literal["draft"]
     revision: int = Field(gt=0)
     draft: dict[str, str] = Field(max_length=len(VOICE_FIELDS))
+    trade_instrument: str | None = Field(default=None, max_length=32)
+
+
+def safe_trade_instrument(instrument):
+    return instrument if instrument is None or instrument in TRADE_INSTRUMENTS else ""
+
+
+async def ticket_close(args, draft, trade_instrument, get_close):
+    ticket = args.get("ticket")
+    if ticket not in ("trade", "purchase"):
+        ticket = "trade" if trade_instrument is not None else "purchase"
+    selected = trade_instrument if ticket == "trade" else draft.get("instrument")
+    eligible = TRADE_INSTRUMENTS if ticket == "trade" else INSTRUMENTS
+    query = args.get("instrument")
+    if isinstance(query, str) and query.strip():
+        matches = [item for item in voice_matches(query[:120], None) if item["id"] in eligible]
+        if selected and any(item["id"] == selected for item in matches):
+            matches = [INSTRUMENTS[selected]]
+        if len(matches) != 1:
+            return {"status": "choose_instrument", "matches": [item["name"] for item in matches]}
+        if selected and selected != matches[0]["id"]:
+            return {"status": "different_instrument", "instrument": INSTRUMENTS[selected]["name"]}
+        selected = matches[0]["id"]
+    if selected not in eligible:
+        return {"status": "choose_instrument"}
+    item = INSTRUMENTS[selected]
+    try:
+        quote = await get_close(selected)
+    except Exception as error:
+        logging.getLogger(__name__).warning("Published close unavailable: %s", type(error).__name__)
+        return {"status": "price_unavailable", "instrument": item["name"]}
+    if not quote:
+        return {"status": "no_published_close", "instrument": item["name"]}
+    return {"status": "quoted", "ticket": ticket, "instrument_id": selected, "instrument": item["name"], **quote}
 
 
 def safe_voice_draft(draft):
@@ -117,6 +151,8 @@ def proposed_fields(args, draft):
     asset_changed = any(field in proposed and proposed[field] != draft.get(field, "")
                         for field in ("category", "instrument"))
     if asset_changed:
+        if draft.get("unit_price") and not any(field in proposed for field in ("unit_price", "total_cost", "unclassified_amount")):
+            proposed["unit_price"] = ""
         for field in ("commodity_type", "quantity_unit", *ALL_DETAIL_FIELDS):
             if draft.get(field):
                 proposed.setdefault(field, "")
@@ -390,7 +426,16 @@ class GoogleCloud:
             analysis_instruction = (
                 "On every turn determine whether they are recording a past purchase, requesting a portfolio update, "
                 "asking for portfolio movers or why it changed, asking about general markets and news, or asking about a specific instrument. "
-                "For any new analysis request call analyze_portfolio with the appropriate intent before answering. "
+                "When the investor explicitly asks for the current, latest, or closing price while filling a trade "
+                "or purchase ticket, use quote_ticket_close instead of analyze_portfolio. Use the selected instrument "
+                "unless the investor names one, and specify ticket only when the trade or purchase context is clear. "
+                "If quoted, speak the exact INR unit price and date, call it the NSE closing price or AMFI NAV "
+                "as indicated, and explain that it was filled into the editable ticket. It is a reference, not a live "
+                "quote or the actual execution price. For a trade, say that the estimated total can be adjusted for fees. "
+                "If no published close is available or the lookup fails, say so. Ask for clarification "
+                "when the instrument is missing, ambiguous or different from the ticket. If the ticket changed, ask "
+                "the user to retry. Never guess or use a simulation for a ticket quote. "
+                "For other new analysis requests call analyze_portfolio with the appropriate intent before answering. "
                 "Call analyze_portfolio with market_briefing for overall market analysis, market status today, "
                 "how markets are doing, or the Nifty 50 index, including requests like 'Nifty in 25 words'. "
                 "Keep the spoken answer as short as requested and still open the briefing. "
@@ -463,6 +508,15 @@ class GoogleCloud:
                         field: types.Schema(type="STRING") for field in workspace_fields
                     }),
                 }, required=["workflow"]),
+            ))
+            declarations.append(types.FunctionDeclaration(
+                name="quote_ticket_close", behavior=types.Behavior.BLOCKING,
+                description="Look up and fill the latest published closing unit price when explicitly requested for a ticket.",
+                parameters=types.Schema(type="OBJECT", properties={
+                    "ticket": types.Schema(type="STRING", enum=["trade", "purchase"]),
+                    "instrument": types.Schema(type="STRING", description="Instrument named in this turn, if any."),
+                    "spoken_language": types.Schema(type="STRING", enum=list(LANGUAGES)),
+                }),
             ))
             declarations.append(types.FunctionDeclaration(
                 name="analyze_portfolio", description="Get portfolio analysis, Indian market news or an instrument briefing.",
@@ -555,7 +609,8 @@ class GoogleCloud:
             "audio": base64.b64encode(output).decode(),
         }
 
-    async def live_voice(self, socket, draft, show_transcript, get_portfolio, workspace_read, get_trade, get_instrument, get_briefing):
+    async def live_voice(self, socket, draft, show_transcript, get_portfolio, workspace_read, get_trade, get_instrument,
+                         get_briefing, get_close, trade_instrument=None):
         from google.genai import types
 
         mic_language = MicLanguage()
@@ -567,7 +622,7 @@ class GoogleCloud:
             background_briefing = None
 
             async def forward_microphone():
-                nonlocal draft, draft_revision
+                nonlocal draft, draft_revision, trade_instrument
                 while True:
                     frame = await socket.receive()
                     if frame["type"] == "websocket.disconnect":
@@ -599,6 +654,7 @@ class GoogleCloud:
                             return 1003
                         if update.revision > draft_revision:
                             draft = safe_voice_draft(update.draft)
+                            trade_instrument = safe_trade_instrument(update.trade_instrument)
                             draft_revision = update.revision
                         continue
                     audio = frame.get("bytes")
@@ -609,7 +665,7 @@ class GoogleCloud:
                     )
 
             async def forward_responses():
-                nonlocal background_briefing
+                nonlocal background_briefing, trade_instrument
                 spoken_language = None
                 input_text, output_text = [], []
                 interrupted = False
@@ -674,6 +730,7 @@ class GoogleCloud:
                                         if fields:
                                             draft.update(fields)
                                         if fields or args.get("purchase_intent") == "yes":
+                                            trade_instrument = None
                                             await socket.send_json({"type": "intent", "intent": "purchase",
                                                                     "draft_revision": turn_draft_revision})
                                         if fields:
@@ -683,6 +740,28 @@ class GoogleCloud:
                                     if preference in ("show", "hide"):
                                         await socket.send_json({"type": "preference", "show": preference == "show"})
                                     result = editable_fields(draft, options)
+                                elif call.name == "quote_ticket_close":
+                                    result = {"status": "ticket_changed"}
+                                    if turn_draft_revision == draft_revision:
+                                        result = await ticket_close(args, draft, trade_instrument, get_close)
+                                    if turn_draft_revision != draft_revision:
+                                        result = {"status": "ticket_changed"}
+                                    if result["status"] == "quoted":
+                                        instrument = result["instrument_id"]
+                                        price = result["unit_price_inr"]
+                                        if result["ticket"] == "trade":
+                                            trade_instrument = instrument
+                                            await socket.send_json({"type": "workspace", "workflow": "trade",
+                                                                    "fields": {"instrument": instrument}, "closing_price": price,
+                                                                    "draft_revision": turn_draft_revision})
+                                        else:
+                                            trade_instrument = None
+                                            fields, _ = proposed_fields({"instrument": instrument, "unit_price": price}, draft)
+                                            draft.update(fields)
+                                            await socket.send_json({"type": "intent", "intent": "purchase",
+                                                                    "draft_revision": turn_draft_revision})
+                                            await socket.send_json({"type": "fields", "fields": fields,
+                                                                    "draft_revision": turn_draft_revision})
                                 elif call.name == "analyze_portfolio":
                                     intent = args.get("intent")
                                     instrument = args.get("instrument")
@@ -726,6 +805,10 @@ class GoogleCloud:
                                                 del fields["instrument"]
                                         if workflow == "trade" and fields.get("side") not in ("buy", "sell"):
                                             fields.pop("side", None)
+                                        if workflow == "trade" and turn_draft_revision == draft_revision:
+                                            trade_instrument = fields.get("instrument", trade_instrument or "")
+                                        elif workflow == "discard" and turn_draft_revision == draft_revision:
+                                            trade_instrument = None
                                         result = {"workflow": workflow, "fields": fields, "saved": False}
                                         if instrument and "instrument" not in fields:
                                             result["eligible_matches"] = matches

@@ -3,6 +3,7 @@ import gzip
 import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from time import time
 from uuid import uuid4
 
@@ -127,6 +128,34 @@ class FirestoreStore:
     def account(self, uid):
         key = hashlib.sha256(uid.encode()).hexdigest()
         return self.db.collection("portfolios").document(key)
+
+    def seed_demo(self, uid, seed, expires_at=None):
+        account = self.account(uid)
+        if account.get().exists:
+            return
+
+        @self.firestore.transactional
+        def initialize(transaction):
+            if account.get(transaction=transaction).exists:
+                return
+            holdings, trades, plan = seed()
+            for key, holding in holdings.items():
+                transaction.create(account.collection("holdings").document(key), {
+                    "holding": holding, "confirmed_at": self.firestore.SERVER_TIMESTAMP,
+                })
+            for key, trade in trades.items():
+                transaction.create(account.collection("trades").document(key), {
+                    "trade": trade, "recorded_at": datetime.fromisoformat(trade["trade_date"]).replace(tzinfo=timezone.utc),
+                })
+            transaction.create(account.collection("workspace").document("plan"), plan)
+            transaction.create(account, {"demo_seeded_at": self.firestore.SERVER_TIMESTAMP,
+                                         "demo_expires_at": expires_at})
+
+        initialize(self.db.transaction())
+
+    def active_demo(self, uid):
+        state = self.account(uid).get().to_dict() or {}
+        return (state.get("demo_expires_at") or 0) > time()
 
     def workspace(self, uid, kind):
         return self.account(uid).collection("workspace").document(kind).get().to_dict() or {}

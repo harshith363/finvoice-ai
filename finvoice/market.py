@@ -250,6 +250,17 @@ class MarketView:
         index = bisect_right(candidates, key, key=lambda point: point["date"]) - 1
         return candidates[index] if index >= 0 else None
 
+    def published_close(self, symbol, on_date):
+        cutoff = on_date.isoformat()
+        observed = self.observations.get(symbol, {})
+        days = [day for day, mark in observed.items() if day <= cutoff and mark.get("source") in {"nse", "amfi"}]
+        if not days:
+            return None
+        day = max(days)
+        mark = observed[day]
+        price = mark["nav"] if mark["source"] == "amfi" else format(Decimal(mark["close_paise"]) / 100, ".2f")
+        return {"date": day, "source": mark["source"], "unit_price_inr": price}
+
     def series(self, symbol):
         if INSTRUMENTS[symbol]["category"] in BOND_TYPES:
             return {"history": [], "scenarios": {}}

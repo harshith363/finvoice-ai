@@ -13,6 +13,7 @@ Google Cloud mode uses Gemini 3.5 Flash to convert custom instrument names and d
 - **Review portfolio** uses the versioned FinVoice demo investment policy. Findings include the valuation date, missing marks and the policy sources. Ask the mic to “Review my portfolio using the investment policy” to open the same report. The ADK deployment also supports “Review the demo portfolio” using seeded holdings. [CFA Institute portfolio planning and construction](https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/basics-of-portfolio-planning-and-construction)
 - **Plan** uses the goal deadline, chosen risk tolerance, access needs, and investor loss capacity. Each instrument has an illustrative annual rate and a lower scenario. The calculator compounds earmarked savings and end-of-period contributions before taxes and fees and keeps the zero-growth comparison available. The portfolio check flags holdings above the goal's risk filter, bonds maturing after the deadline, and positions with insufficient data. Try “Explain my personalized plan for education” with voice enabled.
 - **Trade** links to brokers for listed stocks and commodity ETFs, to RBI Retail Direct for government securities, and to bond trading information for corporate issues. Enter completed transactions and confirm to update your holdings and trade history. Physical commodities can be recorded directly. Sales consume the oldest eligible lots first. The Trade page records completed transactions. Orders execute on the external platforms.
+- In a voice-enabled trade or purchase ticket, ask “What’s the current price?” FinVoice reads the latest published NSE close or AMFI NAV with its date and fills the editable unit price. A trade with a quantity also gets a calculated total that you can adjust for fees. Assets without a published price keep their existing amounts.
 - **Bond holdings** show coupon rates, annual interest and, when full terms are available, accrued interest, the next payment and estimated remaining coupons. Record known payments under **Confirmed coupons received**. The plan uses recorded bond purchase costs for allocation calculations.
 
 ## Demo market data
@@ -36,6 +37,8 @@ For Cloud Run, use the application image to run a **Cloud Run Job** with command
 The demo runs in `gemini-hackathon-516509` in Mumbai (`asia-south1`). Cloud Run handles Firebase sign-in, forwards audio to Gemini 3.8 Live, calls the ADK review agent on Agent Runtime, and commits confirmed holdings to Firestore. The Cloud Run service has zero minimum instances and a two-instance limit. [Open FinVoice](https://finvoice-275111934391.asia-south1.run.app)
 
 Sign in with an email/password account created by a project administrator. Account creation is managed through Firebase. The Gemini Enterprise workspace is optional for this Cloud Run deployment. [Manage Firebase users](https://console.firebase.google.com/project/gemini-hackathon-516509/authentication/users)
+
+For the hackathon, choose **Try the demo** on the sign-in page. Each launch starts a fresh two-hour workspace with fictional holdings, trade history, a savings goal, an investor profile, and a target allocation. Reloading the same tab keeps the session. The standard email/password form is available for existing accounts.
 
 ## Local mode
 
@@ -79,6 +82,7 @@ Open [local FinVoice](http://127.0.0.1:8000), select the mic, and grant micropho
 | `FIREBASE_WEB_API_KEY` | The Firebase project's web API key |
 | `FINVOICE_AGENT_RESOURCE` | The deployed `projects/.../locations/.../reasoningEngines/...` resource |
 | `FINVOICE_LIVE_REGION` | `asia-south1` by default |
+| `FINVOICE_DEMO_UID` | Dedicated demo account UID. Set it to show the public demo button. |
 
 Deploy the updated bond-review agent before deploying this version to Cloud Run. The agent and API must use the same instrument catalogue. For authenticated cloud testing outside the container, install `requirements-gcp.txt`, set the variables above, and configure Application Default Credentials. Use a secure origin such as localhost or HTTPS for microphone access.
 

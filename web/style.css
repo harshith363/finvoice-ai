@@ -151,6 +151,7 @@ button:disabled { opacity: .6; cursor: default; }
 .holding-preview-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: .83rem; }
 .holding-preview-list button { display: inline; padding: 4px 0; min-height: 28px; background: transparent; color: var(--accent); text-align: start; overflow-wrap: anywhere; }
 .holding-preview-list span { flex: none; font-weight: 650; font-variant-numeric: tabular-nums; }
+.holding-cards { display: none; }
 .table-wrap { overflow-x: auto; margin-top: 5px; }
 table { width: 100%; min-width: 405px; border-collapse: collapse; font-size: .85rem; text-align: left; }
 th, td { padding: 8px 8px 8px 0; }
@@ -164,6 +165,8 @@ tbody td:last-child { font-weight: 650; font-variant-numeric: tabular-nums; }
 .sign-in { max-width: 420px; margin: auto; }
 .sign-in h1 { font-size: 2rem; }
 .sign-in form { display: grid; gap: 14px; margin-top: 16px; }
+.demo-sign-in { margin-top: 12px; min-height: 44px; }
+.sign-in [role="alert"] { margin-top: 10px; }
 label { display: grid; gap: 5px; font-weight: 650; font-size: .88rem; }
 fieldset { display: grid; gap: 14px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .fields { display: grid; grid-template-columns: 1fr 1.3fr; gap: 12px; }
@@ -210,12 +213,24 @@ input, select { min-width: 0; width: 100%; color: inherit; padding: 8px 10px; bo
 .voice-conversation .chat-messages, .voice-conversation .chat-messages:not(.has-preview) { flex: 1; max-height: none; align-content: start; }
 .voice-conversation .chat-message { width: fit-content; max-width: 88%; }
 .voice-conversation .voice-user { justify-self: end; background: #eadcff; }
-.voice-toolbar { display: flex; justify-content: center; flex: none; padding: 8px 12px; color: #fcf8ff; background: #3b235b; }
-.voice-listening .voice-toolbar { border-radius: 999px; background: #3b235be8; box-shadow: 0 5px 25px #26103f4a; }
+.voice-toolbar { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; padding: 8px 12px; color: #fcf8ff; background: #3b235b; }
+.voice-listening .voice-toolbar { width: min(100%, 420px); padding: 0; gap: 10px; background: transparent; }
 .voice-toolbar .voice-control { display: flex; gap: 10px; align-items: center; text-align: start; margin: 0; }
+.voice-listening .voice-toolbar .voice-control { max-width: 100%; padding: 8px 12px; border-radius: 30px; background: #3b235b; box-shadow: 0 5px 25px #26103f4a; }
 .voice-toolbar .mic-button { width: 44px; height: 44px; min-height: 44px; flex: none; margin: 0; }
 .voice-toolbar .mic-button svg { width: 22px; height: 22px; }
 .voice-toolbar .voice-waveform { flex: none; }
+.voice-suggestions { width: min(100%, 420px); display: grid; justify-items: center; gap: 6px; }
+.voice-suggestions-toggle { min-height: 44px; background: transparent; color: inherit; font-size: .85rem; }
+.voice-suggestion-card {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 16px; color: #25183a; background: white;
+  box-shadow: 0 4px 16px #26103f20;
+}
+.voice-suggestion-content { display: grid; gap: 4px; overflow-wrap: anywhere; font-size: .92rem; }
+.voice-suggestion-topic { color: var(--muted); font-size: .78rem; margin-bottom: 4px; }
+.voice-suggestion-nav { display: grid; gap: 4px; }
+.voice-suggestion-nav button { width: 44px; min-height: 44px; padding: 0; }
 .voice-transcript-control { display: flex; justify-content: flex-end; padding-top: 8px; }
 .voice-transcript-control button, .voice-sheet-header button { min-height: 32px; }
 .voice-purchase-sheet { flex: none; max-height: 49%; overflow: auto; border-top: 1px solid var(--line); background: white; animation: sheet-enter 180ms ease-out; }
@@ -273,6 +288,10 @@ input, select { min-width: 0; width: 100%; color: inherit; padding: 8px 10px; bo
 .dialog-error { grid-column: 1 / -1; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 form .dialog-actions { margin-top: 15px; }
+.purchase-review-actions { margin-top: 12px; }
+.purchase-review-actions + .optional-details { margin-top: 12px; }
+.purchase-review .optional-details .preview-summary { margin: 8px 0 0; }
+.holding-details-summary dd { overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   .mic-button.connecting::after { animation: none; opacity: .45; }
@@ -302,17 +321,27 @@ form .dialog-actions { margin-top: 15px; }
   main { margin-top: 26px; }
   .overview, .dashboard-columns { grid-template-columns: minmax(0, 1fr); }
   .voice-panel { grid-row: 1; }
+  .holdings-table { display: none; }
+  .holding-cards { display: grid; gap: 8px; list-style: none; padding: 0; margin: 8px 0 0; }
+  .holding-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+  .holding-card strong, .holding-card dd { overflow-wrap: anywhere; }
+  .holding-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+  .holding-card dt { color: var(--muted); font-size: .83rem; }
+  .holding-card dd { margin: 2px 0 0; font-size: .95rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .holding-card button { justify-self: start; min-height: 44px; }
 }
 
 @media (max-width: 640px) {
   .header-inner { flex-wrap: wrap; gap: 4px 10px; }
-  .app-nav { order: 3; width: 100%; margin-bottom: 7px; }
-  .app-nav a { padding: 7px 9px; }
+  .app-nav { order: 3; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: stretch; width: 100%; margin-bottom: 7px; }
+  .app-nav a { display: grid; place-items: center; grid-column: span 2; min-height: 44px; padding: 5px; text-align: center; overflow-wrap: anywhere; }
+  .app-nav a:nth-child(n + 4) { grid-column: span 3; }
   .market-controls { grid-template-columns: 1fr; }
   .purchase-chat { min-height: 0; }
   .chat-messages:not(.has-preview) { max-height: 110px; }
   .voice-conversation { padding: 10px; }
   .voice-toolbar .voice-waveform { display: none; }
+  .purchase-review-actions button { min-height: 44px; }
 }
 
 @media (max-width: 360px) {

@@ -8,6 +8,7 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
   let stopped = false;
   let draftRevision = 0;
   let pendingDraft;
+  let tradeInstrument = settings.trade_instrument ?? null;
   let nextPlaybackTime = 0;
   const playing = new Set();
   const startupTimeout = window.setTimeout(() => {
@@ -133,8 +134,9 @@ export function startVoiceSession(settings, onEvent, onMicLevel) {
   queueMicrotask(connect);
   return {
     stop,
-    updateDraft(draft) {
-      pendingDraft = { type: 'draft', revision: ++draftRevision, draft };
+    updateDraft(draft, instrument = tradeInstrument) {
+      tradeInstrument = instrument;
+      pendingDraft = { type: 'draft', revision: ++draftRevision, draft, trade_instrument: tradeInstrument };
       flushDraft();
     },
     notifyTrade(id) {

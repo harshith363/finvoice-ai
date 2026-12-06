@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager, suppress
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from secrets import token_hex
+from time import time
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,7 +22,8 @@ from .analysis import holdings_news_subjects, instrument_snapshot, portfolio_sna
 from .bond_income import bond_income
 from .bonds import (ASSET_CATEGORIES, LANGUAGES, PORTFOLIO_CATALOG,
                     BondPurchase, DetailValues, PortfolioPurchase, today, validate_purchase)
-from .cloud import GoogleCloud, VOICE_FIELDS, safe_voice_draft, voice_field_limit
+from .cloud import GoogleCloud, VOICE_FIELDS, safe_trade_instrument, safe_voice_draft, voice_field_limit
+from .demo import DEMO_DURATION_SECONDS, DEMO_TOKEN_PREFIX, demo_portfolio, demo_workspace_uid
 from .localization import ENGLISH, TRANSLATABLE_DETAILS, translatable_text, uses_latin_script
 from .market import (BOND_TYPES, HISTORY_START, INSTRUMENTS, PROVENANCE, PUBLIC_INSTRUMENTS,
                      MarketView, holding_history, holding_valuation, market_id)
@@ -47,6 +50,7 @@ class VoiceSession(BaseModel):
     token: str = Field(max_length=4096)
     draft: dict[str, str] = Field(default_factory=dict, max_length=len(VOICE_FIELDS))
     show_transcript: bool | None = None
+    trade_instrument: str | None = Field(default=None, max_length=32)
 
 
 def holding_category(holding):
@@ -73,11 +77,13 @@ def create_app():
         raise ValueError("FINVOICE_MODE must be local or gcp")
     cloud = None
     firebase_key = None
+    demo_uid = None
     if mode == "gcp":
         import firebase_admin
         from firebase_admin import auth
 
         project = os.environ["GOOGLE_CLOUD_PROJECT"]
+        demo_uid = os.getenv("FINVOICE_DEMO_UID")
         firebase_key = os.environ["FIREBASE_WEB_API_KEY"]
         resource = os.environ["FINVOICE_AGENT_RESOURCE"]
         firebase_app = firebase_admin.initialize_app(options={"projectId": project})
@@ -185,6 +191,10 @@ def create_app():
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "Sign in to access your portfolio.")
+        if demo_uid and (uid := demo_workspace_uid(demo_uid, token)):
+            if store.active_demo(uid):
+                return uid
+            raise HTTPException(401, "Your demo session expired. Open the demo again.")
         try:
             return auth.verify_id_token(token, app=firebase_app)["uid"]
         except (ValueError, auth.InvalidIdTokenError):
@@ -318,7 +328,7 @@ def create_app():
 
     @app.get("/api/config")
     def config():
-        return {"mode": mode, "voice": cloud is not None, "firebase_key": firebase_key,
+        return {"mode": mode, "voice": cloud is not None, "firebase_key": firebase_key, "demo_available": bool(demo_uid),
                 "catalog": PORTFOLIO_CATALOG, "categories": ASSET_CATEGORIES, "languages": LANGUAGES,
                 "purchase_instruments": PUBLIC_INSTRUMENTS,
                 "asset_types": ASSET_TYPES, "commodity_units": COMMODITY_UNITS,
@@ -326,6 +336,16 @@ def create_app():
                 "detail_fields": {key: list(fields) for key, fields in DETAIL_FIELDS.items()},
                 "commodity_details": {key: list(fields) for key, fields in COMMODITY_DETAILS.items()},
                 "common_details": list(COMMON_DETAILS)}
+
+    @app.post("/api/demo/session", status_code=201)
+    def start_demo_session():
+        if not demo_uid:
+            raise HTTPException(404, "The demo is unavailable.")
+        token = DEMO_TOKEN_PREFIX + token_hex(32)
+        expires_at = int(time()) + DEMO_DURATION_SECONDS
+        store.seed_demo(demo_workspace_uid(demo_uid, token), demo_portfolio, expires_at)
+        return JSONResponse({"token": token, "expires_at": expires_at}, status_code=201,
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/holdings")
     async def holdings(uid=Depends(current_user), x_finvoice_language: str = Header(default="")):
@@ -491,6 +511,10 @@ def create_app():
                 market = await run_in_threadpool(get_market)
                 return instrument_snapshot(item, today(), period, market)
 
+            async def get_close(instrument):
+                market = await run_in_threadpool(get_market)
+                return market.published_close(instrument, today())
+
             async def voice_briefing(period, language, publish):
                 return await get_briefing(uid, period, language, publish)
 
@@ -535,6 +559,7 @@ def create_app():
             close_code = await cloud.live_voice(
                 socket, safe_voice_draft(settings.draft), settings.show_transcript,
                 get_portfolio, workspace_read, get_trade, get_instrument, voice_briefing,
+                get_close, safe_trade_instrument(settings.trade_instrument),
             )
             if close_code is not None:
                 reason = ("Voice session ended. Tap to speak again." if close_code == 1000
